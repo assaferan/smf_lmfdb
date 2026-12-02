@@ -251,7 +251,7 @@ def yoshida_conjugates(k, j, f):
     rational = db.mf_newforms.lucky({'dim': 1, 'char_order': 1}, FIELD_COLS)
     row = {col: rational[col] for col in FIELD_COLS if col in rational}
     row.update(lift.traces(MAX_P + 1))
-    row['related_objects'] = [related(cf.label)] * 2
+    row['related_objects'] = [related(cf.label)]    # one classical orbit, as for P and Q
     row['is_cuspidal'] = True
     row['aut_rep_type'] = 'Y'
     ev = None
@@ -366,6 +366,8 @@ def sources(data):
     if typ == 'F':
         return None
     if typ in 'PQ':
+        return (related(data[1]['label']),)
+    if data[1]['label'] == data[2]['label']:     # f with its conjugate: one orbit
         return (related(data[1]['label']),)
     return (related(data[1]['label']), related(data[2]['label']))
 

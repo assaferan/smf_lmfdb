@@ -29,6 +29,11 @@ add_level2_lifts.
 Usage (from the lmfdb root, with write access to the db):
     sage -python -m smf_lmfdb.db_tables.add_level2_weight2 [--datafile PREFIX] [--refresh COLS]          # dry run
     sage -python -m smf_lmfdb.db_tables.add_level2_weight2 [--datafile PREFIX] [--refresh COLS] --apply
+
+After --apply, run fill_trace_tables.py, which adds the new forms to smf_hecke_traces and
+smf_hecke_newspace_traces (the trace search pages).  It is needed even for the stored
+forms: the relabel gives hecke_orbit_code X = 1 of 2.P.2.2.20 to the new lift of 4.22.a.a
+with its conjugate, and the old form (now .b) gets a new one.
 """
 import argparse
 import json
@@ -44,6 +49,8 @@ from smf_lmfdb.Hecke_Eigenvalues.Gamma2_lifts import check_sum, eigensystems, sa
 K = 2
 LEVEL = 2
 JMAX = 20
+# old_dim = 0 needs S_{j,2}(Gamma_2) = 0, proved for j <= 52 (Clery-van der Geer, Thm 1.3)
+JMAX_LEVEL1 = 52
 TYPES = ['eis_F', 'eis_Q', 'cusp_P', 'cusp_Y', 'cusp_G']
 # the Eisenstein dimensions, where known
 EIS = {0: {'eis_F': 5, 'eis_Q': 0}, 2: {'eis_F': 0, 'eis_Q': 0}, 4: {'eis_F': 0, 'eis_Q': 5}}
@@ -156,7 +163,10 @@ if __name__ == '__main__':
     parser.add_argument("--apply", action="store_true", help="write to the database")
     parser.add_argument("--datafile", help="prefix for the output files (default: ./smf_level2_weight2)")
     parser.add_argument("--refresh", help="as in add_level2_lifts")
-    parser.add_argument("--jmax", type=int, default=JMAX)
+    parser.add_argument("--jmax", type=int, default=JMAX, help="largest j (default %d, at most %d)" % (JMAX, JMAX_LEVEL1))
     args = parser.parse_args()
+    if args.jmax > JMAX_LEVEL1:
+        parser.error("--jmax %d: the level-1 part is taken to be 0, but S_{j,2}(Gamma_2) = 0 is proved "
+                     "only for j <= %d (Clery-van der Geer, arXiv:1709.01748, Thm 1.3)" % (args.jmax, JMAX_LEVEL1))
     main(apply=args.apply, datafile=args.datafile, refresh=args.refresh.split(',') if args.refresh else (),
          jmax=args.jmax)
