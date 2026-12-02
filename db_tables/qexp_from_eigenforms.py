@@ -85,6 +85,15 @@ def parse(fname):
     return N, k, K, ds, prec
 
 
+def charpoly(M):
+    """The characteristic polynomial of the square matrix M, checked.  Above size 25, Sage
+    10.3's charpoly of a rational matrix (LinBox) can return a wrong polynomial (seen in
+    omf5_data's convert_weight_runs.py), so PARI computes it over QQ, and c(M) = 0 is checked."""
+    c = PolynomialRing(QQ, 'x')(pari(M).charpoly()) if M.base_ring() is QQ else M.charpoly()
+    assert c.degree() == M.nrows() and c(M) == 0, "wrong charpoly of a %d x %d matrix" % (M.nrows(), M.ncols())
+    return c
+
+
 # ---------------------------------------------------------------- T(p) (Paramodular_Qexp, fast_hecke.py)
 
 def _div(t, q):
@@ -164,7 +173,7 @@ def eigen_from_span(ds, K, N, k, prec):
         B = Matrix(K, [[T[m] for m in S] for T in Ts])                   # rows: the T(p) f_i on S
         M = A.solve_left(B)                                              # T(p) f_i = sum_j M_ij f_j
         assert M * A == B, "T(%d) does not preserve the span" % p
-        cp = M.charpoly()
+        cp = charpoly(M)
         for th, e in cp.roots(K):
             if e == 1:
                 v = (M - th).left_kernel().basis()[0]
@@ -222,7 +231,7 @@ def space_eigenforms(fnames):
         if len(cs) > len(ps):
             continue
         T = sum(c * Ms[p] for c, p in zip(cs, ps))
-        fac = T.charpoly().factor()
+        fac = charpoly(T).factor()
         simple = sum(g.degree() for g, e in fac if e == 1)
         if best is None or simple > best[0]:
             best = (simple, cs, T, fac)
@@ -231,7 +240,7 @@ def space_eigenforms(fnames):
     simple, cs, T, fac = best
     diag['combination'] = dict(zip(map(str, ps), cs))
     diag['charpoly_factors'] = sorted([int(g.degree()), int(e)] for g, e in fac)
-    diag['charpoly_T2_squarefree'] = bool(2 in Ms and Ms[2].charpoly().is_squarefree())
+    diag['charpoly_T2_squarefree'] = bool(2 in Ms and charpoly(Ms[2]).is_squarefree())
     out = []
     for g, e in fac:
         if e != 1:
