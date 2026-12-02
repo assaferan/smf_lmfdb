@@ -52,15 +52,16 @@ _fields = {}
 
 def field_record(N, field_poly, k=3, j=0):
     '''
-    For the orbits of dimension 14-20, the record of omf5_data's hecke_evs_3_0/fields.json
-    (or the fields.json of the weight's folder): field_disc, field_disc_factorization,
-    polredabs, and hecke_ring_disc_factorization (the certificate they come from).
+    The record of omf5_data's hecke_evs_3_0/fields.json (or the fields.json of the weight's
+    folder): field_disc, field_disc_factorization, polredabs, and hecke_ring_disc_factorization
+    (the certificate they come from); None if the field has no record.  The records cover the
+    orbits of dimension 14-20, and those of dimension 1-13 in the weights other than (3,0).
     '''
     if (k, j) not in _fields:
         fname = FIELDS if (k, j) == (3, 0) else os.path.join(weight_folder(k, j), "fields.json")
         with open(fname) as f:
             _fields[(k, j)] = {(r['level'], tuple(r['field_poly'])): r for r in json.load(f)}
-    return _fields[(k, j)][(N, tuple(int(c) for c in field_poly))]
+    return _fields[(k, j)].get((N, tuple(int(c) for c in field_poly)))
 
 def al_str_to_num(al_str, N):
     ps = prime_divisors(N)
@@ -174,7 +175,11 @@ def Hecke_Eigenforms_paramodular(k,j,N):
         # !! TODO - check if that actually happens to be true
         orbit['field_poly_is_real_cyclotomic'] = False
         orbit['field_poly_root_of_unity'] = pol.is_cyclotomic(certificate=True)
-        if ('hecke_ring_index' in orbit) and (orbit['dim'] <= 13):
+        # the field of fields.json if it has a record: polredabs has to factor the discriminant
+        # of the field_poly, which ran for over 12 hours on an orbit of dimension <= 13 (degree 12,
+        # weight (4,2), level 106)
+        r = field_record(N, orbit['field_poly'], k, j) if 'hecke_ring_index' in orbit and orbit['dim'] <= 20 else None
+        if ('hecke_ring_index' in orbit) and (orbit['dim'] <= 13) and r is None:
             pol = Qx(pari(pol).polredbest().polredabs())
             F = NumberField(pol, name = "a")
             coeffs = [int(c) for c in pol.coefficients(sparse=False)]
@@ -187,7 +192,7 @@ def Hecke_Eigenforms_paramodular(k,j,N):
             # the discriminant of the field_poly (hundreds of digits) is not factored; the
             # field comes from omf5_data's hecke_evs_3_0/fields.json, which omf5_data's
             # verify_fields.py checks from a factorization of the discriminant of the Hecke ring
-            r = field_record(N, orbit['field_poly'], k, j)
+            assert r is not None, (N, orbit['field_poly'])
             orbit['nf_label'] = db.nf_fields.lucky({'coeffs' : r['polredabs']}, 'label')
             orbit['field_disc'] = ZZ(r['field_disc'])
             orbit['field_disc_factorization'] = [[ZZ(p), e] for p, e in r['field_disc_factorization']]
