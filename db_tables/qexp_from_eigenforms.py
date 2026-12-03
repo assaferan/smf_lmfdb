@@ -44,6 +44,7 @@ from collections import Counter, defaultdict
 from sage.all import (QQ, ZZ, prod, PolynomialRing, NumberField, LaurentPolynomialRing, Matrix, vector,
                       sage_eval, lcm, gcd, prime_range, MatrixSpace, BinaryQF, pari)
 from cypari2.handle_error import PariError
+from cysignals.alarm import alarm, cancel_alarm, AlarmInterrupt
 from lmfdb import db
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -52,6 +53,7 @@ from fourier_tables import P1N_lex_minimize, legendre_reduce  # noqa: E402
 CHECK_TAGS = os.environ.get('CHECK_TAGS') == '1'
 
 INT_MAX = 2**63 - 1      # coefficients above this do not fit in bigint (reported as 'big')
+GENERATOR_TIMEOUT = 1800   # seconds for expanding PARI's ideal generator (2.K.71.4.0.a.c: > 10 h)
 NUMERIC_MAX = 10**131072  # smf_qexp_coeffs.coeff is numeric[]: at most 131072 digits
 
 
@@ -738,8 +740,11 @@ def ideal_generator(J, els):
     if not J.is_principal(proof=False):
         return None
     try:
+        alarm(GENERATOR_TIMEOUT)
         al = J.gens_reduced(proof=False)[0]
-    except PariError:                      # expanding PARI's generator overflowed the stack
+        cancel_alarm()
+    except (PariError, AlarmInterrupt):    # expanding PARI's generator overflowed the stack or took too long
+        cancel_alarm()
         al = compact_generator(J)
         if al is None:
             raise
