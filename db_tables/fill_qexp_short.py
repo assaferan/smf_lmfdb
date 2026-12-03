@@ -13,8 +13,8 @@ Columns: hecke_orbit_code, qf = [n, r, N m], trace = n + N m, index = 0 (scalar 
 the coordinates of a(T), as in smf_qexp_coeffs.
 
 Dry run: writes PREFIX.txt and prints the counts.  --apply: reloads smf_qexp_short from it and
-reads it back; the first time it changes coeff from integer[] to bigint[] (as
-smf_qexp_coeffs.coeff) and indexes hecke_orbit_code.
+reads it back; it changes coeff to numeric[] (as smf_qexp_coeffs.coeff) if it is not yet, and
+indexes hecke_orbit_code.
 
     sage -python -m smf_lmfdb.db_tables.fill_qexp_short [--bmax B] [--datafile PREFIX] [--procs P] [--apply]
 """
@@ -90,7 +90,7 @@ def main(bmax=7, datafile='smf_qexp_short', procs=8, apply=False):
     print("%d rows for %d orbits (bound n, m <= %d)" % (len(rows), len({r[0] for r in rows}), bmax))
     fname = datafile + '.txt'
     with open(fname, 'w') as F:
-        F.write("hecke_orbit_code|qf|trace|index|coeff\nbigint|integer[]|smallint|smallint|bigint[]\n\n")
+        F.write("hecke_orbit_code|qf|trace|index|coeff\nbigint|integer[]|smallint|smallint|numeric[]\n\n")
         for code, qf, tr, idx, v in rows:
             F.write("%d|{%d,%d,%d}|%d|%d|{%s}\n" % (code, qf[0], qf[1], qf[2], tr, idx, ",".join(str(int(x)) for x in v)))
     print("wrote", fname)
@@ -98,9 +98,9 @@ def main(bmax=7, datafile='smf_qexp_short', procs=8, apply=False):
         print("dry run; pass --apply to reload smf_qexp_short")
         return
     table = db.smf_qexp_short
-    # coeff was integer[]; the coefficients need bigint[] (as smf_qexp_coeffs.coeff): reload with the
-    # file's column types
-    table.reload(fname, adjust_schema=(table.col_type.get('coeff') != 'bigint[]'))
+    # some coefficients exceed bigint, so coeff is numeric[] (as smf_qexp_coeffs.coeff): reload with
+    # the file's column types if it is not yet
+    table.reload(fname, adjust_schema=(table.col_type.get('coeff') != 'numeric[]'))
     if not table.list_indexes():
         table.create_index(['hecke_orbit_code'])
     want = {(code, tuple(qf)): [int(x) for x in v] for code, qf, tr, idx, v in rows}
