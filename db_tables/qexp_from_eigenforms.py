@@ -43,6 +43,7 @@ from collections import Counter, defaultdict
 
 from sage.all import (QQ, ZZ, prod, PolynomialRing, NumberField, LaurentPolynomialRing, Matrix, vector,
                       sage_eval, lcm, gcd, prime_range, MatrixSpace, BinaryQF, pari)
+from cypari2.handle_error import PariError
 from lmfdb import db
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -736,9 +737,12 @@ def ideal_generator(J, els):
             return x
     if not J.is_principal(proof=False):
         return None
-    al = compact_generator(J)
-    if al is None:
+    try:
         al = J.gens_reduced(proof=False)[0]
+    except PariError:                      # expanding PARI's generator overflowed the stack
+        al = compact_generator(J)
+        if al is None:
+            raise
     assert J.number_field().ideal(al) == J
     return al
 
