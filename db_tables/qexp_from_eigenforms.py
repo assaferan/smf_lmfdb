@@ -50,7 +50,8 @@ from fourier_tables import P1N_lex_minimize, legendre_reduce  # noqa: E402
 
 CHECK_TAGS = os.environ.get('CHECK_TAGS') == '1'
 
-INT_MAX = 2**63 - 1      # smf_qexp_coeffs.coeff is bigint[]
+INT_MAX = 2**63 - 1      # coefficients above this do not fit in bigint (reported as 'big')
+NUMERIC_MAX = 10**131072  # smf_qexp_coeffs.coeff is numeric[]: at most 131072 digits
 
 
 # ---------------------------------------------------------------- the eigenform files
@@ -83,6 +84,15 @@ def parse(fname):
         # (A, B, C) = (N n, r, m): the index [[A, B/2], [B/2, C]]
         ds.append({(N * int(e[0]), int(e[1]), int(e[2])): K(c) for e, c in f.dict().items()})
     return N, k, K, ds, prec
+
+
+def charpoly(M):
+    """The characteristic polynomial of the square matrix M, checked.  Above size 25, Sage
+    10.3's charpoly of a rational matrix (LinBox) can return a wrong polynomial (seen in
+    omf5_data's convert_weight_runs.py), so PARI computes it over QQ, and c(M) = 0 is checked."""
+    c = PolynomialRing(QQ, 'x')(pari(M).charpoly()) if M.base_ring() is QQ else M.charpoly()
+    assert c.degree() == M.nrows() and c(M) == 0, "wrong charpoly of a %d x %d matrix" % (M.nrows(), M.ncols())
+    return c
 
 
 # ---------------------------------------------------------------- T(p) (Paramodular_Qexp, fast_hecke.py)
@@ -164,7 +174,7 @@ def eigen_from_span(ds, K, N, k, prec):
         B = Matrix(K, [[T[m] for m in S] for T in Ts])                   # rows: the T(p) f_i on S
         M = A.solve_left(B)                                              # T(p) f_i = sum_j M_ij f_j
         assert M * A == B, "T(%d) does not preserve the span" % p
-        cp = M.charpoly()
+        cp = charpoly(M)
         for th, e in cp.roots(K):
             if e == 1:
                 v = (M - th).left_kernel().basis()[0]
@@ -222,7 +232,7 @@ def space_eigenforms(fnames):
         if len(cs) > len(ps):
             continue
         T = sum(c * Ms[p] for c, p in zip(cs, ps))
-        fac = T.charpoly().factor()
+        fac = charpoly(T).factor()
         simple = sum(g.degree() for g, e in fac if e == 1)
         if best is None or simple > best[0]:
             best = (simple, cs, T, fac)
@@ -231,7 +241,7 @@ def space_eigenforms(fnames):
     simple, cs, T, fac = best
     diag['combination'] = dict(zip(map(str, ps), cs))
     diag['charpoly_factors'] = sorted([int(g.degree()), int(e)] for g, e in fac)
-    diag['charpoly_T2_squarefree'] = bool(2 in Ms and Ms[2].charpoly().is_squarefree())
+    diag['charpoly_T2_squarefree'] = bool(2 in Ms and charpoly(Ms[2]).is_squarefree())
     out = []
     for g, e in fac:
         if e != 1:
@@ -532,6 +542,116 @@ def basis_rows(O):
     return [nums, dens]
 
 
+def order_units(K, oco, samples=None):
+    """Fundamental units of the order O' (oco: coordinates in a Z-basis of O'), under GRH.  With
+    m O_K in O', a unit of O_K lies in O' iff its class in (O_K/m)^* lies in the subgroup (O'/m)^*.
+    In discrete-log coordinates of (O_K/m)^* = prod Z/d_k (ideallog), that subgroup is spanned by
+    the logs of random elements of O' prime to m (sampled until the span is stable), and the
+    exponent vectors e with prod g_i^e_i in O' (g_i the fundamental units of O_K) are the kernel of
+    Z^r -> Z^k / (H + diag(d)), read off a Hermite form; its LLL-reduced basis gives the units."""
+    gens = [K(g) for g in K.unit_group(proof=False).fundamental_units()]
+    r = len(gens)
+    n = K.degree()
+    ob = [K(x) for x in K.maximal_order().basis()]
+    m = lcm([x.denominator() for y in ob for x in oco(y)] + [1])
+    if m == 1 or not gens:
+        return gens
+    C = Matrix(QQ, [oco(K.gen()**i) for i in range(n)]).inverse()   # rows: the basis of O'
+    obas = [sum(c * K.gen()**i for i, c in enumerate(row)) for row in C.rows()]
+    inO = lambda y: all(x.denominator() == 1 for x in oco(y))
+    M = K.ideal(m)
+    primes = [P for P, _ in M.factor()]
+    ds = [ZZ(d) for d in M.idealstar(2).gens_orders()]
+    k = len(ds)
+    if k == 0:
+        return gens
+    lg = lambda y: [ZZ(t) for t in M.ideallog(y)]
+    H = []
+    lastdet, stable = None, 0
+    samples = samples or (4 * n + 20)
+    while stable < 2:
+        for _ in range(samples):
+            y = sum(ZZ.random_element(-m, m + 1) * b for b in obas)
+            if y != 0 and all(y.valuation(P) == 0 for P in primes):
+                H.append(lg(y))
+        S = Matrix(ZZ, H + [[ds[j] * int(j == i) for j in range(k)] for i in range(k)]).echelon_form()
+        S = S.matrix_from_rows([i for i in range(S.nrows()) if S[i] != 0])
+        dt = abs(S.det())
+        stable = stable + 1 if dt == lastdet else 0
+        lastdet = dt
+    A = Matrix(ZZ, [lg(g) + [int(i == j) for j in range(r)] for i, g in enumerate(gens)]
+               + [list(row) + [0] * r for row in S.rows()]).echelon_form()
+    L = Matrix(ZZ, [list(row)[k:] for row in A.rows() if all(x == 0 for x in list(row)[:k]) and any(row)])
+    L = L.LLL()
+    L = L.matrix_from_rows([i for i in range(L.nrows()) if L[i] != 0])
+    assert L.nrows() == r
+    out = [prod([g**int(x) for g, x in zip(gens, row)], K(1)) for row in L.rows()]
+    assert all(inO(y) for y in out)
+    return out
+
+
+def unit_reduce(al, cs, oco, divide, sample=400):
+    """al u for a unit u of the order O' (oco: coordinates in a Z-basis of O') that makes the
+    elements c / al (divide) or c al (not divide), c in cs, small.  The generator al found by
+    normalize_order is unique only up to a unit of O', and a bad one multiplies every coefficient
+    by the same huge unit.  With l(x) = (log |s(x)|) over the places s of K and M_s the largest
+    l_s(c) (over the sample of cs with the largest coordinates), u is chosen among the units of O'
+    (order_units): by rounding the least-squares solution for making M + l(al u) (resp. M - l(al u))
+    constant, then by moves of one generator while max_s of it decreases, repeated while it helps.  Units only: al u generates the same O'-ideal as al."""
+    K = al.parent()
+    if K.degree() == 1:
+        return al
+    sub = order_units(K, oco)
+    if not sub:                            # G too large: the least powers of the g_i in O' instead
+        for g in K.unit_group(proof=False).fundamental_units():
+            y = K(g)
+            for _ in range(1000):
+                if all(x.denominator() == 1 for x in oco(y)):
+                    sub.append(y)
+                    break
+                y *= K(g)
+    if not sub:
+        return al
+    size = lambda y: max(x.numerator().nbits() + x.denominator().nbits() for x in list(y))
+    cs = sorted(cs, key=size)[-sample:]
+    sg = -1 if divide else 1
+    # LLL-reduce the units in log space (places weighted as below), so that the rounding is close
+    places = K.places(prec=2 * max(size(y) for y in sub) + 200)
+    wt = [2 if s(K.gen()).imag() != 0 else 1 for s in places]
+    Lm = Matrix(ZZ, [[int(round(wi ** 0.5 * float(abs(s(y)).log()) * 2**30)) for s, wi in zip(places, wt)] for y in sub])
+    T = Lm.LLL(transformation=True)[1]
+    sub = [prod([y**int(e) for y, e in zip(sub, row) if e], K(1)) for row in T.rows()]
+    for _ in range(20):                   # each pass rounds a real solution; repeat until it is stable
+        prec = 2 * max(size(y) for y in cs + sub + [al]) + 200
+        places = K.places(prec=prec)
+        lg = lambda y: numpy.array([float(abs(s(y)).log()) for s in places])
+        Lu = numpy.array([lg(y) for y in sub]).T                      # places x units
+        v0 = numpy.max(numpy.array([lg(c) for c in cs]), axis=0) + sg * lg(al)
+        w = numpy.array([2 if s(K.gen()).imag() != 0 else 1 for s in places], dtype=float)   # complex places count twice
+        b = -(v0 - (w @ v0) / w.sum())
+        x = numpy.rint(numpy.linalg.lstsq(sg * Lu, b, rcond=None)[0]).astype(int)
+        obj = lambda x: float(numpy.max(v0 + sg * (Lu @ x)))
+        best = obj(x)
+        while True:
+            val, d = min((obj(x + d), tuple(d)) for i in range(len(sub)) for e in (1, -1)
+                         for d in [numpy.eye(len(sub), dtype=int)[i] * e])
+            if val >= best - 1e-9:
+                break
+            best, x = val, x + numpy.array(d)
+        if best >= obj(0 * x) - 1e-9:
+            break
+        al = al * prod([y**int(e) for y, e in zip(sub, x)], K(1))
+    return al
+
+
+def smallest(a, b, coords):
+    """Whichever of the scalings a, b gives the coefficients coords(.) of the smaller largest coordinate."""
+    if a == b:
+        return a
+    big = lambda x: max(abs(y) for v in coords(x).values() for y in v)
+    return b if big(b) < big(a) else a
+
+
 def normalize_order(co, Kd, B, Bi):
     """The coefficients (H-coordinates co, coprime integers) generate a Z-module I, which is a module
     over H and over its multiplier ring O' = {x : x I in I}, an order containing H.  Write them in a
@@ -574,13 +694,18 @@ def normalize_order(co, Kd, B, Bi):
         if al == 0 or abs(al.norm()) != covol:
             continue
         if zspan([oco(al * y) for y in O]) == OI:
+            al = smallest(al, unit_reduce(al, [elt(v) for v in co.values()], oco, True),
+                          lambda a: {m: [ZZ(x) for x in oco(elt(v) / a)] for m, v in co.items()})
+            assert zspan([oco(al * y) for y in O]) == OI
             new = {m: [ZZ(x) for x in oco(elt(v) / al)] for m, v in co.items()}
             info.update({'generator_found': True, 'ideal_index': 1, 'ideal': None, 'least_ideals': 1})
             return new, info
     res = least_norm_ideals(I, O)
     assert res, "no integral ideal found in the class of I"
     idx, J, beta = res[0]
-    new = {m: [ZZ(x) for x in oco(beta * elt(v))] for m, v in co.items()}
+    beta = smallest(beta, unit_reduce(beta, [elt(v) for v in co.values()], oco, False),
+                    lambda b: {m: [ZZ(x) for x in oco(b * elt(v))] for m, v in co.items()})
+    new ={m: [ZZ(x) for x in oco(beta * elt(v))] for m, v in co.items()}
     assert zspan(list(new.values()) + [list(oco(y * z)) for y in O for z in [beta * elt(v) for v in S]]) == J
     info.update({'generator_found': False, 'ideal_index': int(idx), 'ideal': [[int(x) for x in v] for v in J], 'least_ideals': len(res)})
     return new, info
@@ -644,6 +769,14 @@ def normalize(N, k, K, d, prec, name):
         co = {m: [-x for x in v] for m, v in co.items()}
     idx = content_index(list(co.values()), Kd, B)
     order = {'multiplier_index': 1, 'order': None, 'generator_found': True, 'ideal_index': 1, 'ideal': None, 'least_ideals': 1}
+    if idx == 1 and Kd is not QQ:                         # unit content: only a unit of H is free
+        elt = lambda v: Kd(list(vector(QQ, v) * B))
+        hco = lambda y: vector(QQ, list(y)) * Bi
+        coords = lambda a: {m: [ZZ(x) for x in hco(elt(v) / a)] for m, v in co.items()}
+        al = smallest(Kd(1), unit_reduce(Kd(1), [elt(v) for v in co.values()], hco, True), coords)
+        co = coords(al)
+        if next(x for x in co[first] if x) < 0:
+            co = {m: [-x for x in v] for m, v in co.items()}
     if idx != 1:
         co, order = normalize_order(co, Kd, B, Bi)       # now in O'-coordinates
         if next(x for x in co[first] if x) < 0:
@@ -713,7 +846,8 @@ def main(prefix, files):
                 if key in vals:
                     coeff_lines.append({'hecke_orbit_code': code, 'qf_legendre': list(key[0]), 'qf_tag': list(key[1]), 'coeff': [int(x) for x in vals[key]]})
         summary.append({'level': N, 'weight': k, 'classes': len(keys), 'sign_inconsistent': {str(c): n for c, n in bad.items()},
-                        'overflow': sum(1 for l in coeff_lines if any(abs(x) > INT_MAX for x in l['coeff']))})
+                        'big': sum(1 for l in coeff_lines if any(abs(x) > INT_MAX for x in l['coeff'])),
+                        'overflow': sum(1 for l in coeff_lines if any(abs(x) >= NUMERIC_MAX for x in l['coeff']))})
         print(json.dumps(summary[-1]), flush=True)
     json.dump({'files': infos, 'levels': summary, 'reduction': red_lines, 'coeffs': coeff_lines}, open(prefix + '.json', 'w'))
     print("wrote %s.json: %d reduction rows, %d coefficient rows" % (prefix, len(red_lines), len(coeff_lines)))
