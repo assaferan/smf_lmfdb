@@ -755,13 +755,17 @@ def ideal_generator(J, els):
 def famat_logs(bnf, fa, places, R):
     """log |s(x)| at the places s, for x = prod g_j^e_j given as a PARI factorization matrix fa."""
     K = places[0].domain()
-    out = [R(0)] * len(places)
+    f = bnf.nf_get_pol()
+    assert [ZZ(c) for c in f.Vecrev()] == [QQ(c) for c in K.polynomial().list()], "PARI uses another defining polynomial"
+    v = f.variable()
+    roots = [pari(s(K.gen())) for s in places]              # evaluated in PARI: Sage elements are slow
+    one = pari(R(1))                                        # log of an exact rational has only 64 bits
+    out = [pari(0)] * len(places)
     for j in range(int(fa.matsize()[0])):
         g = bnf.nfbasistoalg(fa[j, 0]).lift()
-        g = sum(QQ(c) * K.gen()**i for i, c in enumerate(g.Vecrev() if g.type() == 't_POL' else [g]))
-        e = ZZ(fa[j, 1])
-        out = [o + e * R(abs(s(g))).log() for o, s in zip(out, places)]
-    return out
+        e = fa[j, 1]
+        out = [o + e * (g.subst(v, r) if g.type() == 't_POL' else g * one).abs().log() for o, r in zip(out, roots)]
+    return [R(o.sage()) for o in out]
 
 
 def compact_generator(J, prec=3000, nsol=20000):
