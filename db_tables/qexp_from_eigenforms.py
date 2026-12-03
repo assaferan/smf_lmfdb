@@ -50,7 +50,8 @@ from fourier_tables import P1N_lex_minimize, legendre_reduce  # noqa: E402
 
 CHECK_TAGS = os.environ.get('CHECK_TAGS') == '1'
 
-INT_MAX = 2**63 - 1      # smf_qexp_coeffs.coeff is bigint[]
+INT_MAX = 2**63 - 1      # coefficients above this do not fit in bigint (reported as 'big')
+NUMERIC_MAX = 10**131072  # smf_qexp_coeffs.coeff is numeric[]: at most 131072 digits
 
 
 # ---------------------------------------------------------------- the eigenform files
@@ -845,7 +846,8 @@ def main(prefix, files):
                 if key in vals:
                     coeff_lines.append({'hecke_orbit_code': code, 'qf_legendre': list(key[0]), 'qf_tag': list(key[1]), 'coeff': [int(x) for x in vals[key]]})
         summary.append({'level': N, 'weight': k, 'classes': len(keys), 'sign_inconsistent': {str(c): n for c, n in bad.items()},
-                        'overflow': sum(1 for l in coeff_lines if any(abs(x) > INT_MAX for x in l['coeff']))})
+                        'big': sum(1 for l in coeff_lines if any(abs(x) > INT_MAX for x in l['coeff'])),
+                        'overflow': sum(1 for l in coeff_lines if any(abs(x) >= NUMERIC_MAX for x in l['coeff']))})
         print(json.dumps(summary[-1]), flush=True)
     json.dump({'files': infos, 'levels': summary, 'reduction': red_lines, 'coeffs': coeff_lines}, open(prefix + '.json', 'w'))
     print("wrote %s.json: %d reduction rows, %d coefficient rows" % (prefix, len(red_lines), len(coeff_lines)))

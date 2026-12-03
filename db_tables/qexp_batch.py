@@ -34,7 +34,7 @@ from collections import Counter, defaultdict
 from lmfdb import db
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from qexp_from_eigenforms import process_file, classes, normalize, space_eigenforms, INT_MAX  # noqa: E402
+from qexp_from_eigenforms import process_file, classes, normalize, space_eigenforms, INT_MAX, NUMERIC_MAX  # noqa: E402
 
 
 def one_file(outdir, fname):
@@ -151,7 +151,7 @@ def spaces(outdir, prefix, replace=False):
         else:
             red_lines += rows
             lsum['reduction'] = len(rows)
-        n_co = over = 0
+        n_co = big = over = 0
         for code, vals in values_all.items():
             if db.smf_qexp_coeffs.exists({'hecke_orbit_code': code}):
                 lsum.setdefault('already_in_db', []).append(code)
@@ -160,12 +160,13 @@ def spaces(outdir, prefix, replace=False):
             for key in keys:
                 if key in vals:
                     c = [int(x) for x in vals[key]]
-                    over += any(abs(x) > INT_MAX for x in c)
+                    big += any(abs(x) > INT_MAX for x in c)
+                    over += any(abs(x) >= NUMERIC_MAX for x in c)
                     coeff_lines.append({'hecke_orbit_code': code, 'qf_legendre': list(key[0]), 'qf_tag': list(key[1]), 'coeff': c})
                     n_co += 1
-        lsum['coeff_rows'], lsum['overflow'] = n_co, over
+        lsum['coeff_rows'], lsum['big'], lsum['overflow'] = n_co, big, over
         if over:
-            lsum['error'] = 'bigint overflow'
+            lsum['error'] = 'numeric overflow'
         summary.append(lsum)
         print(json.dumps(lsum), flush=True)
     bad_levels = {s['level'] for s in summary if 'error' in s}
