@@ -245,15 +245,18 @@ def space_eigenforms(fnames):
     diag['combination'] = dict(zip(map(str, ps), cs))
     diag['charpoly_factors'] = sorted([int(g.degree()), int(e)] for g, e in fac)
     diag['charpoly_T2_squarefree'] = bool(2 in Ms and charpoly(Ms[2]).is_squarefree())
-    out = []
+    vecs = []
+    diag['refined'] = []
     for g, e in fac:
-        if e != 1:
-            continue
-        Kg = QQ if g.degree() == 1 else NumberField(g, 'b')
-        th = -g[0] / g[1] if g.degree() == 1 else Kg.gen()
-        v = (T.change_ring(Kg) - th).left_kernel().basis()
-        assert len(v) == 1
-        v = v[0]
+        if e == 1:
+            vecs += _eigenvector(T, g)
+        else:       # T has a repeated eigenvalue here: split the generalized eigenspace with other T(p)
+            W = (g(T)**e).left_kernel().basis_matrix()
+            found, how = _split(W, basis, N, k, prec)
+            diag['refined'].append({'degree': int(g.degree()), 'multiplicity': int(e), 'split': how})
+            vecs += found
+    out = []
+    for Kg, v in vecs:
         f = {}
         for i, e2 in enumerate(basis):
             if v[i] != 0:
@@ -261,6 +264,58 @@ def space_eigenforms(fnames):
                     f[m] = f.get(m, 0) + v[i] * c
         out.append((Kg, {m: c for m, c in f.items() if c != 0}))
     return diag, out
+
+
+def _eigenvector(T, g):
+    """[(K, v)]: the eigenvector v of T (acting on rows) for the root of the irreducible factor g
+    of multiplicity one of its characteristic polynomial, with coordinates in K = Q[x]/g."""
+    Kg = QQ if g.degree() == 1 else NumberField(g, 'b')
+    th = -g[0] / g[1] if g.degree() == 1 else Kg.gen()
+    v = (T.change_ring(Kg) - th).left_kernel().basis()
+    assert len(v) == 1
+    return [(Kg, v[0])]
+
+
+def _split(W, basis, N, k, prec, primes=(2, 3, 5, 7, 11, 13)):
+    """The eigenvectors (in the coordinates of basis) in the T-stable subspace spanned by the rows
+    of W, from the matrix of some T(p) on that subspace alone: T(p) may be determined on a small
+    subspace (rank of its expansions on the indices where T(p) is known) when it is not on the
+    whole span.  Splits recursively; parts that no T(p) splits are dropped (no eigenform comes
+    from them: they are oldforms, whose eigenvalues repeat).  Returns (found, [(p, factors)])."""
+    exps = []
+    for w in W.rows():
+        e = {}
+        for c, b in zip(w, basis):
+            if c != 0:
+                for m, x in b.items():
+                    e[m] = e.get(m, 0) + c * x
+        exps.append(e)
+    for p in primes:
+        if N % p == 0:
+            continue
+        Ts = [hecke(p, e, N, k, prec) for e in exps]
+        S = sorted(Ts[0])
+        A = Matrix(QQ, [[e.get(m, 0) for m in S] for e in exps])
+        if A.rank() < W.nrows():
+            continue
+        B = Matrix(QQ, [[t[m] for m in S] for t in Ts])
+        M = A.solve_left(B)
+        if M * A != B:
+            continue
+        if M == M[0, 0] * M.parent().identity_matrix():
+            continue        # T(p) is scalar on W: try the next prime
+        fac = charpoly(M).factor()
+        found, how = [], [(p, sorted([int(g.degree()), int(e)] for g, e in fac))]
+        for g, e in fac:
+            if e == 1:
+                found += [(Kg, u * W.change_ring(Kg)) for Kg, u in _eigenvector(M, g)]
+            else:
+                W2 = (g(M) ** e).left_kernel().basis_matrix() * W
+                f2, h2 = _split(W2, basis, N, k, prec, tuple(q for q in primes if q != p))
+                found += f2
+                how += h2
+        return found, how
+    return [], []
 
 
 # ---------------------------------------------------------------- the db orbit and the embedding
