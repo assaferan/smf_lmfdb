@@ -736,9 +736,80 @@ def ideal_generator(J, els):
             return x
     if not J.is_principal(proof=False):
         return None
-    al = J.gens_reduced(proof=False)[0]
+    al = compact_generator(J)
+    if al is None:
+        al = J.gens_reduced(proof=False)[0]
     assert J.number_field().ideal(al) == J
     return al
+
+
+def famat_logs(bnf, fa, places, R):
+    """log |s(x)| at the places s, for x = prod g_j^e_j given as a PARI factorization matrix fa."""
+    K = places[0].domain()
+    out = [R(0)] * len(places)
+    for j in range(int(fa.matsize()[0])):
+        g = bnf.nfbasistoalg(fa[j, 0]).lift()
+        g = sum(QQ(c) * K.gen()**i for i, c in enumerate(g.Vecrev() if g.type() == 't_POL' else [g]))
+        e = ZZ(fa[j, 1])
+        out = [o + e * R(abs(s(g))).log() for o, s in zip(out, places)]
+    return out
+
+
+def compact_generator(J, prec=3000, nsol=20000):
+    """A generator of the principal ideal J found without expanding PARI's generator (that product
+    can overflow the PARI stack, e.g. 2.K.61.4.0.a.c).  bnfisprincipal gives the generator a as a
+    product of small elements; from its log embeddings l and those of the fundamental units (also in
+    compact form), a unit u is chosen with l(a u) = t nearly balanced.  Then a u is a vector of length
+    sqrt(n) in the lattice J embedded with the weights exp(-t_s), which is found by LLL and
+    enumeration among the vectors of the same length; a vector of norm N(J) generating J is returned.
+    None if none is found."""
+    from sage.all import RealField
+    from fpylll import IntegerMatrix, GSO, Enumeration, EnumerationError
+    K = J.number_field()
+    n = K.degree()
+    R = RealField(prec)
+    bnf = K.pari_bnf(proof=False)
+    res = bnf.bnfisprincipal(J.pari_hnf(), 5)                  # 1: the generator, 4: in compact form
+    if any(c != 0 for c in res[0]):
+        return None
+    places = K.places(prec=prec)
+    w = [2 if s(K.gen()).imag() != 0 else 1 for s in places]
+    la = famat_logs(bnf, res[1], places, R)
+    U = bnf.bnfunits()[0]
+    Lu = [famat_logs(bnf, U[i], places, R) for i in range(len(U) - 1)]     # the last one is torsion
+    t = la
+    if Lu:
+        A = numpy.array([[float(x) for x in v] for v in Lu])              # units x places
+        b = numpy.array([float(x) for x in la])
+        b = b - (numpy.array(w) @ b) / sum(w)
+        x = numpy.rint(numpy.linalg.lstsq(A.T, -b, rcond=None)[0]).astype(int)
+        t = [l + sum(int(xi) * v[i] for xi, v in zip(x, Lu)) for i, l in enumerate(la)]
+    basis = [K(y) for y in J.basis()]
+    sc = R(2)**60
+    def row(y):
+        out = []
+        for s, ts in zip(places, t):
+            z = s(y) * (-ts).exp()
+            out += [z.real(), z.imag()] if s(K.gen()).imag() != 0 else [z.real()]
+        return [ZZ((v * sc).round()) for v in out]
+    Mred, T = Matrix(ZZ, [row(y) for y in basis]).LLL(transformation=True)
+    A = IntegerMatrix.from_matrix([list(r) for r in Mred.rows()])
+    nJ = J.norm()
+    elt = lambda co: sum(ZZ(c) * y for c, y in zip(co, basis))
+    cands = [[int(T[i, j]) for j in range(n)] for i in range(n)]
+    M = GSO.Mat(A)
+    M.update_gso()
+    try:
+        for _, co in Enumeration(M, nr_solutions=nsol).enumerate(0, n, float(2 * n) * float(sc)**2, 0):
+            co = [int(round(c)) for c in co]
+            cands.append([sum(co[i] * int(T[i, j]) for i in range(n)) for j in range(n)])
+    except EnumerationError:
+        pass
+    for co in cands:
+        y = elt(co)
+        if y != 0 and abs(y.norm()) == nJ and K.ideal(y) == J:
+            return y
+    return None
 
 
 def process_file(fname, stats):
