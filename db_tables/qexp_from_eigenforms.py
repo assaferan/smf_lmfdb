@@ -228,7 +228,8 @@ def space_eigenforms(fnames):
         diag['stable'][p] = bool(M * A == B)
         if diag['stable'][p]:
             Ms[p] = M
-    assert Ms, "T(p) is determined on the span for no good p in (2, 3, 5)"
+    if not Ms:
+        return eigenforms_from_db(N, k, prec, basis, diag)
     ps = sorted(Ms)
     best = None
     for cs in [(1,), (1, 1), (1, 2), (1, -1), (1, 3), (1, 1, 1), (1, 2, 3), (1, -2, 5)]:
@@ -263,6 +264,50 @@ def space_eigenforms(fnames):
                 for m, c in e2.items():
                     f[m] = f.get(m, 0) + v[i] * c
         out.append((Kg, {m: c for m, c in f.items() if c != 0}))
+    return diag, out
+
+
+def eigenforms_from_db(N, k, prec, basis, diag, primes=(2, 3, 5, 7, 11, 13, 17, 19, 23)):
+    """When T(p) is determined on the whole span for no good p (one small good prime and a short
+    precision, e.g. levels 66, 70, 78): for each newform of the db space, the f in the span with
+    T(p) f = lambda_p f at every index where T(p) f is determined, for the good primes p in turn
+    (lambda_p from smf_hecke_nf), over the Hecke field.  The span is the whole cusp space, so the
+    eigenform is among these f; when they form a line, it is the eigenform.  Orbits whose line is
+    not cut out by these primes are reported in diag['db_kernel'] and give no form."""
+    diag['method'] = 'db eigenvalues'
+    diag['db_kernel'] = {}
+    good = [p for p in primes if N % p]
+    Ts = {p: [hecke(p, e, N, k, prec) for e in basis] for p in good}
+    P = prime_range(100)
+    out = []
+    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.0.a' % (N, k)}, ['label', 'hecke_orbit_code']):
+        h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']})
+        if h is None:
+            diag['db_kernel'][f['label']] = 'no smf_hecke_nf row'
+            continue
+        x = PolynomialRing(QQ, 'x')([QQ(c) for c in h['field_poly']])
+        Kd = QQ if x.degree() == 1 else NumberField(x, 'a')
+        B = ring_basis(h, Kd)
+        el = (lambda v: QQ(v[0])) if Kd is QQ else (lambda v: Kd(list(vector(QQ, v) * B)))
+        rows, dims = [], []
+        for p in good:
+            lam = el(h['lambda_p'][P.index(p)])
+            S = sorted(Ts[p][0])
+            rows += [[Ts[p][i][m] - lam * basis[i].get(m, 0) for i in range(len(basis))] for m in S]
+            ker = Matrix(Kd, rows).right_kernel().basis()
+            dims.append([p, len(ker)])
+            if len(ker) <= 1:
+                break
+        diag['db_kernel'][f['label']] = dims
+        if len(ker) != 1:
+            continue
+        v = ker[0]
+        d = {}
+        for c, e in zip(v, basis):
+            if c != 0:
+                for m, y in e.items():
+                    d[m] = d.get(m, 0) + c * y
+        out.append((Kd, {m: c for m, c in d.items() if c != 0}))
     return diag, out
 
 
@@ -890,12 +935,12 @@ def normalize(N, k, K, d, prec, name):
     """Check that the expansion d (coefficients in K) is an eigenvector, match it to a db orbit,
     and write it in that orbit's Hecke ring basis, normalized; see the module docstring."""
     lam, nchk = {}, {}
-    for p in (2, 3, 5):
+    for p in (2, 3, 5, 7, 11, 13):         # 7, 11, 13: where (2, 3, 5) leave two orbits (e.g. level 66)
         if N % p:
             x, nchk[p] = eigenvalue(p, d, N, k, prec)
             if x is not None:
                 lam[p] = x
-    assert lam, "no good p in (2, 3, 5) gives an eigenvalue"
+    assert lam, "no good p <= 13 gives an eigenvalue"
     f, h, Kd, B, s = match_orbit(N, k, K, lam)
     Bi = B.inverse()
     raw = {m: coordinates(c, Kd, B, Bi, s) for m, c in d.items() if c != 0}
