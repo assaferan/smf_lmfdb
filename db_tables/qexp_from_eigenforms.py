@@ -182,49 +182,119 @@ _CLASS = {}
 def _class(m, N):
     """(class, det) of the index m = (N n, r, mm) under reduce_signed: a(m) = det^k a(class)."""
     if (m, N) not in _CLASS:
-        qf, tag, det = reduce_signed((m[2], m[1], m[0] // N), N)
+        qf, tag, det = reduce_signed_fast((m[2], m[1], m[0] // N), N)
         _CLASS[(m, N)] = ((qf, tag), det)
     return _CLASS[(m, N)]
 
 
-def hecke_bad(p, d, N, k, prec):
-    """{index: (T(p) f)(index)} for p || N (_bad_images), at every index of the box all of whose
-    images lie in a class with a member in the box (the images of the last term are far outside
-    the box, so the coefficients are read through the classes)."""
+def _al_image(m, p, N):
+    """The index t[V^T] / p for the p-Atkin-Lehner involution, p || N, with V = [[p, b], [N, d p]],
+    p d - b N/p = 1 (sqrt(p) alpha_p of Poor-Shurman-Yuen 2.1.3): a(t[V^T] / p; f) = eps_p a(t; f)
+    for f with Atkin-Lehner sign eps_p at p (checked on newforms of levels 22 and 46 of both
+    signs, lifts and nonlifts, at every index where both sides are known)."""
+    A, B, C = m
+    _, d, b = ZZ(p).xgcd(N // p)
+    V = Matrix(QQ, [[p, -b], [N, d * p]])
+    t = Matrix(QQ, [[C, QQ(B) / 2], [QQ(B) / 2, A]])
+    s = V * t * V.transpose() / p
+    if s[0, 0] not in ZZ or 2 * s[0, 1] not in ZZ or s[1, 1] not in ZZ or ZZ(s[1, 1]) % N:
+        return None
+    return (int(s[1, 1]), int(2 * s[0, 1]), int(s[0, 0]))
+
+
+def _class_values(d, N, k, prec):
     sgn = lambda det: det**k if det else (1 if k % 2 == 0 else 0)
     vals = {}
     for m in box(N, prec):
         key, det = _class(m, N)
         vals.setdefault(key, d.get(m, 0) * sgn(det))
+    return vals, sgn
+
+
+def _coefficient(i, vals, sgn, p, N, eps):
+    """a(i) from the classes of the box; failing that, eps a(AL(i)) when the Atkin-Lehner sign
+    eps at p is known (even weight: AL is an involution on the classes).  None if unknown."""
+    key, det = _class(i, N)
+    if key in vals:
+        return vals[key] * sgn(det)
+    if eps is None:
+        return None
+    j = _al_image(i, p, N)
+    if j is None:
+        return 0
+    key, det = _class(j, N)
+    return eps * vals[key] * sgn(det) if key in vals else None
+
+
+def atkin_lehner(p, d, N, k, prec):
+    """{index: (f | AL_p)(index)} = a(AL(index); f) at every box index whose image's class is in
+    the box (even weight)."""
+    vals, sgn = _class_values(d, N, k, prec)
+    out = {}
+    for m in box(N, prec):
+        j = _al_image(m, p, N)
+        if j is None:
+            out[m] = 0
+            continue
+        key, det = _class(j, N)
+        if key in vals:
+            out[m] = vals[key] * sgn(det)
+    return out
+
+
+def hecke_bad(p, d, N, k, prec, eps=None):
+    """{index: (T(p) f)(index)} for p || N (_bad_images), at every index of the box all of whose
+    images lie in a class with a member in the box (the images of the last term are far outside
+    the box, so the coefficients are read through the classes).  With eps (f in the eps-eigenspace
+    of the Atkin-Lehner involution at p, even weight) a missing class is read through its image."""
+    if k % 2:
+        eps = None
+    vals, sgn = _class_values(d, N, k, prec)
     out = {}
     for m in box(N, prec):
         total = 0
         for i, w in _bad_images(m, p, N, k):
             if i is None:
                 continue
-            key, det = _class(i, N)
-            if key not in vals:
+            v = _coefficient(i, vals, sgn, p, N, eps)
+            if v is None:
                 break
-            total += w * vals[key] * sgn(det)
+            total += w * v
         else:
             out[m] = total
     return out
 
 
-def hecke_any(p, d, N, k, prec):
-    """T(p) at a good p, or at p || N; None at p^2 | N (not implemented)."""
+def hecke_any(p, d, N, k, prec, eps=None):
+    """T(p) at a good p, or at p || N (eps: the Atkin-Lehner sign at p, if known); None at
+    p^2 | N (not implemented)."""
     if N % p:
         return hecke(p, d, N, k, prec)
     if N % (p * p):
-        return hecke_bad(p, d, N, k, prec)
+        return hecke_bad(p, d, N, k, prec, eps)
     return None
+
+
+def al_sign(p, d, N, k, prec):
+    """The Atkin-Lehner sign of the expansion d at p || N, if it is an eigenvector there with sign
+    +-1 at every index where f | AL_p is known (even weight); else None."""
+    if k % 2 or N % p or N % (p * p) == 0:
+        return None
+    A = atkin_lehner(p, d, N, k, prec)
+    nz = [m for m in A if d.get(m, 0) != 0]
+    if not nz:
+        return None
+    e = A[nz[0]] / d[nz[0]]
+    if e not in (1, -1) or any(A[m] != e * d.get(m, 0) for m in A):
+        return None
+    return int(e)
 
 
 def eigenvalue(p, d, N, k, prec):
     """lambda with T(p) f = lambda f at every index where T(p) f is determined, and the number of
     those indices; None if f vanishes at all of them (and so does T(p) f: no information).
     p is good or p || N (hecke_any)."""
-    Tp = hecke_any(p, d, N, k, prec)
+    Tp = hecke_any(p, d, N, k, prec, al_sign(p, d, N, k, prec) if N % p == 0 else None)
     nz = [m for m in Tp if d.get(m, 0) != 0]
     if not nz:
         assert all(v == 0 for v in Tp.values()), "T(%d): not an eigenvector (f = 0 where T(%d) f is known, T(%d) f != 0)" % (p, p, p)
@@ -358,11 +428,22 @@ def eigenforms_from_db(N, k, prec, basis, diag, primes=(2, 3, 5, 7, 11, 13, 17, 
     diag['db_kernel'] = {}
     # the good primes and the p || N (hecke_bad: lambda_p of smf_hecke_nf is that normalization)
     good = [p for p in primes if N % (p * p)]
-    Ts = {p: [hecke_any(p, e, N, k, prec) for e in basis] for p in good}
-    good = [p for p in good if Ts[p] and Ts[p][0]]
+    Ts = {}
+
+    def Tp(p, eps):
+        """T(p) on the basis, with the Atkin-Lehner sign eps at p || N (None at a good p)."""
+        if (p, eps) not in Ts:
+            Ts[(p, eps)] = [hecke_any(p, e, N, k, prec, eps) for e in basis]
+        return Ts[(p, eps)]
+    ALmem = {}
+
+    def ALs(p):
+        if p not in ALmem:
+            ALmem[p] = [atkin_lehner(p, e, N, k, prec) for e in basis]
+        return ALmem[p]
     P = prime_range(100)
     out = []
-    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.0.a' % (N, k)}, ['label', 'hecke_orbit_code']):
+    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.0.a' % (N, k)}, ['label', 'hecke_orbit_code', 'atkin_lehner_eigenvals']):
         h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']})
         if h is None:
             diag['db_kernel'][f['label']] = 'no smf_hecke_nf row'
@@ -371,17 +452,26 @@ def eigenforms_from_db(N, k, prec, basis, diag, primes=(2, 3, 5, 7, 11, 13, 17, 
         Kd = QQ if x.degree() == 1 else NumberField(x, 'a')
         B = ring_basis(h, Kd)
         el = (lambda v: QQ(v[0])) if Kd is QQ else (lambda v: Kd(list(vector(QQ, v) * B)))
-        rows, dims = [], []
+        rows, dims, ker = [], [], None
         for p in good:
             lam = el(h['lambda_p'][P.index(p)])
-            S = sorted(Ts[p][0])
-            rows += [[Ts[p][i][m] - lam * basis[i].get(m, 0) for i in range(len(basis))] for m in S]
+            eps = dict(f.get('atkin_lehner_eigenvals') or []).get(p) if N % p == 0 else None
+            if eps is not None and k % 2 == 0:       # f | AL_p = eps f as well
+                A = ALs(p)
+                if A and A[0]:
+                    rows += [[A[i][m] - eps * basis[i].get(m, 0) for i in range(len(basis))] for m in sorted(A[0])]
+            T = Tp(p, eps)
+            if T and T[0]:
+                S = sorted(T[0])
+                rows += [[T[i][m] - lam * basis[i].get(m, 0) for i in range(len(basis))] for m in S]
+            if not rows:
+                continue
             ker = Matrix(Kd, rows).right_kernel().basis()
             dims.append([p, len(ker)])
             if len(ker) <= 1:
                 break
         diag['db_kernel'][f['label']] = dims
-        if len(ker) != 1:
+        if ker is None or len(ker) != 1:
             continue
         v = ker[0]
         d = {}
@@ -403,6 +493,24 @@ def _eigenvector(T, g):
     return [(Kg, v[0])]
 
 
+def _matrix_on(W, exps, Ts):
+    """The matrix (acting on rows) of an operator on the span of exps (the rows of W in the
+    basis), from its values Ts on the indices where it is known; None if it is not determined
+    there or does not preserve the span."""
+    S = sorted(Ts[0]) if Ts and Ts[0] else []
+    if not S:
+        return None
+    A = Matrix(QQ, [[e.get(m, 0) for m in S] for e in exps])
+    if A.rank() < W.nrows():
+        return None
+    B = Matrix(QQ, [[t[m] for m in S] for t in Ts])
+    try:
+        M = A.solve_left(B)
+    except ValueError:
+        return None
+    return M if M * A == B else None
+
+
 def _split(W, basis, N, k, prec, primes=(2, 3, 5, 7, 11, 13)):
     """The eigenvectors (in the coordinates of basis) in the T-stable subspace spanned by the rows
     of W, from the matrix of some T(p) on that subspace alone: T(p) may be determined on a small
@@ -422,7 +530,25 @@ def _split(W, basis, N, k, prec, primes=(2, 3, 5, 7, 11, 13)):
     for p in primes:
         if N % (p * p) == 0:
             continue
-        Ts = [hecke_any(p, e, N, k, prec) for e in exps]
+        eps = None
+        if N % p == 0 and k % 2 == 0:
+            # the Atkin-Lehner involution at p first: it commutes with the Hecke operators, splits
+            # W when it is not scalar there, and once it is, its sign fills the classes T(p) needs
+            Ma = _matrix_on(W, exps, [atkin_lehner(p, e, N, k, prec) for e in exps])
+            if Ma is not None and Ma != Ma[0, 0] * Ma.parent().identity_matrix():
+                found, how = [], [('AL%d' % p, [[1, int(W.nrows())]])]
+                for ev in (1, -1):
+                    We = (Ma - ev).left_kernel().basis_matrix() * W
+                    if We.nrows() == 1:
+                        found.append((QQ, We.row(0)))
+                    elif We.nrows() > 1:
+                        f2, h2 = _split(We, basis, N, k, prec, primes)
+                        found += f2
+                        how += h2
+                return found, how
+            if Ma is not None:
+                eps = int(Ma[0, 0])
+        Ts = [hecke_any(p, e, N, k, prec, eps) for e in exps]
         S = sorted(Ts[0])
         if not S:
             continue
@@ -535,6 +661,60 @@ def reduce_signed(abc, N):
     ds = dets[tag]
     sign = 0 if len(ds) == 2 else int(u.det()) * ds.pop()
     return (int(ap), int(bp), int(cp)), tag, sign
+
+
+_AUTS = {}
+
+
+def _gauss(a, b, c):
+    """The reduced form (|b| <= a <= c, b >= 0 if |b| = a or a = c) of a x^2 + b x y + c y^2 > 0
+    and M in SL_2(Z) taking it there (M^T [[2a, b], [b, 2c]] M is the reduced Gram matrix)."""
+    M = [[1, 0], [0, 1]]
+    while True:
+        if c < a:
+            a, b, c = c, -b, a
+            M = [[M[0][1], -M[0][0]], [M[1][1], -M[1][0]]]
+            continue
+        if not -a < b <= a:
+            t = (a - b) // (2 * a)            # b + 2 t a in (-a, a]
+            a, b, c = a, b + 2 * t * a, a * t * t + b * t + c
+            M = [[M[0][0], M[0][0] * t + M[0][1]], [M[1][0], M[1][0] * t + M[1][1]]]
+            continue
+        if a == c and b < 0:
+            a, b, c = c, -b, a
+            M = [[M[0][1], -M[0][0]], [M[1][1], -M[1][0]]]
+            continue
+        return (a, b, c), M
+
+
+def reduce_signed_fast(abc, N):
+    """reduce_signed without PARI's isometry search: the reduction u comes from _gauss, and the
+    automorphisms of each reduced form are computed once.  Same (qf, tag, sign) as reduce_signed
+    (checked on the box and the Hecke images of several levels)."""
+    a, b, c = abc
+    S = MatrixSpace(ZZ, 2, 2)
+    (ap, bp, cp), M = _gauss(int(a), int(b), int(N * c))
+    if (ap, bp, cp) not in _AUTS:
+        m2 = S([2 * ap, bp, bp, 2 * cp])
+        _AUTS[(ap, bp, cp)] = [S(v) for v in pari.qfauto(m2)[1]]
+    auts = _AUTS[(ap, bp, cp)]
+    Mi = S([M[1][1], -M[0][1], -M[1][0], M[0][0]])      # M^(-1), det M = 1: plays u^(-1) of reduce_signed
+    key = lambda v: (int(v[0, 0]), int(v[1, 0]))
+    v0 = P1N_lex_minimize(Mi * Matrix([[0], [1]]), N)
+    dets = {key(v0): {1}}
+    todo = [(v0, 1)]
+    while todo:
+        v, dv = todo.pop()
+        for m in auts:
+            w = P1N_lex_minimize(m * v, N)
+            dw = dv * int(m.det())
+            if dw not in dets.setdefault(key(w), set()):
+                dets[key(w)].add(dw)
+                todo.append((w, dw))
+    tag = min(dets)
+    ds = dets[tag]
+    sign = 0 if len(ds) == 2 else ds.pop()           # det(u) = 1
+    return (ap, bp, cp), tag, sign
 
 
 # ---------------------------------------------------------------- coefficients
