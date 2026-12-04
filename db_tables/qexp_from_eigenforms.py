@@ -224,11 +224,16 @@ def space_eigenforms(fnames):
         if A.rank() < n:
             continue
         B = Matrix(QQ, [[T[m] for m in S] for T in Ts])
-        M = A.solve_left(B)
+        try:
+            M = A.solve_left(B)
+        except ValueError:      # T(p) V is not in V: a span short of the whole cusp space
+            diag['stable'][p] = False
+            continue
         diag['stable'][p] = bool(M * A == B)
         if diag['stable'][p]:
             Ms[p] = M
-    assert Ms, "T(p) is determined on the span for no good p in (2, 3, 5)"
+    if not Ms:
+        return eigenforms_from_db(N, k, prec, basis, diag)
     ps = sorted(Ms)
     best = None
     for cs in [(1,), (1, 1), (1, 2), (1, -1), (1, 3), (1, 1, 1), (1, 2, 3), (1, -2, 5)]:
@@ -245,15 +250,18 @@ def space_eigenforms(fnames):
     diag['combination'] = dict(zip(map(str, ps), cs))
     diag['charpoly_factors'] = sorted([int(g.degree()), int(e)] for g, e in fac)
     diag['charpoly_T2_squarefree'] = bool(2 in Ms and charpoly(Ms[2]).is_squarefree())
-    out = []
+    vecs = []
+    diag['refined'] = []
     for g, e in fac:
-        if e != 1:
-            continue
-        Kg = QQ if g.degree() == 1 else NumberField(g, 'b')
-        th = -g[0] / g[1] if g.degree() == 1 else Kg.gen()
-        v = (T.change_ring(Kg) - th).left_kernel().basis()
-        assert len(v) == 1
-        v = v[0]
+        if e == 1:
+            vecs += _eigenvector(T, g)
+        else:       # T has a repeated eigenvalue here: split the generalized eigenspace with other T(p)
+            W = (g(T)**e).left_kernel().basis_matrix()
+            found, how = _split(W, basis, N, k, prec)
+            diag['refined'].append({'degree': int(g.degree()), 'multiplicity': int(e), 'split': how})
+            vecs += found
+    out = []
+    for Kg, v in vecs:
         f = {}
         for i, e2 in enumerate(basis):
             if v[i] != 0:
@@ -261,6 +269,104 @@ def space_eigenforms(fnames):
                     f[m] = f.get(m, 0) + v[i] * c
         out.append((Kg, {m: c for m, c in f.items() if c != 0}))
     return diag, out
+
+
+def eigenforms_from_db(N, k, prec, basis, diag, primes=(2, 3, 5, 7, 11, 13, 17, 19, 23)):
+    """When T(p) is determined on the whole span for no good p (one small good prime and a short
+    precision, e.g. levels 66, 70, 78): for each newform of the db space, the f in the span with
+    T(p) f = lambda_p f at every index where T(p) f is determined, for the good primes p in turn
+    (lambda_p from smf_hecke_nf), over the Hecke field.  Also used when the span is short of the
+    cusp space and not T(p)-stable (the Borcherds products ran out before the dimension).  When
+    the eigenform is in the span it is among these f, and when they form a line it is the
+    eigenform.  Orbits whose kernel is not a line (0 when the eigenform is outside the span) are
+    reported in diag['db_kernel'] and give no form."""
+    diag['method'] = 'db eigenvalues'
+    diag['db_kernel'] = {}
+    good = [p for p in primes if N % p]
+    Ts = {p: [hecke(p, e, N, k, prec) for e in basis] for p in good}
+    P = prime_range(100)
+    out = []
+    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.0.a' % (N, k)}, ['label', 'hecke_orbit_code']):
+        h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']})
+        if h is None:
+            diag['db_kernel'][f['label']] = 'no smf_hecke_nf row'
+            continue
+        x = PolynomialRing(QQ, 'x')([QQ(c) for c in h['field_poly']])
+        Kd = QQ if x.degree() == 1 else NumberField(x, 'a')
+        B = ring_basis(h, Kd)
+        el = (lambda v: QQ(v[0])) if Kd is QQ else (lambda v: Kd(list(vector(QQ, v) * B)))
+        rows, dims = [], []
+        for p in good:
+            lam = el(h['lambda_p'][P.index(p)])
+            S = sorted(Ts[p][0])
+            rows += [[Ts[p][i][m] - lam * basis[i].get(m, 0) for i in range(len(basis))] for m in S]
+            ker = Matrix(Kd, rows).right_kernel().basis()
+            dims.append([p, len(ker)])
+            if len(ker) <= 1:
+                break
+        diag['db_kernel'][f['label']] = dims
+        if len(ker) != 1:
+            continue
+        v = ker[0]
+        d = {}
+        for c, e in zip(v, basis):
+            if c != 0:
+                for m, y in e.items():
+                    d[m] = d.get(m, 0) + c * y
+        out.append((Kd, {m: c for m, c in d.items() if c != 0}))
+    return diag, out
+
+
+def _eigenvector(T, g):
+    """[(K, v)]: the eigenvector v of T (acting on rows) for the root of the irreducible factor g
+    of multiplicity one of its characteristic polynomial, with coordinates in K = Q[x]/g."""
+    Kg = QQ if g.degree() == 1 else NumberField(g, 'b')
+    th = -g[0] / g[1] if g.degree() == 1 else Kg.gen()
+    v = (T.change_ring(Kg) - th).left_kernel().basis()
+    assert len(v) == 1
+    return [(Kg, v[0])]
+
+
+def _split(W, basis, N, k, prec, primes=(2, 3, 5, 7, 11, 13)):
+    """The eigenvectors (in the coordinates of basis) in the T-stable subspace spanned by the rows
+    of W, from the matrix of some T(p) on that subspace alone: T(p) may be determined on a small
+    subspace (rank of its expansions on the indices where T(p) is known) when it is not on the
+    whole span.  Splits recursively; parts that no T(p) splits are dropped (no eigenform comes
+    from them: they are oldforms, whose eigenvalues repeat).  Returns (found, [(p, factors)])."""
+    exps = []
+    for w in W.rows():
+        e = {}
+        for c, b in zip(w, basis):
+            if c != 0:
+                for m, x in b.items():
+                    e[m] = e.get(m, 0) + c * x
+        exps.append(e)
+    for p in primes:
+        if N % p == 0:
+            continue
+        Ts = [hecke(p, e, N, k, prec) for e in exps]
+        S = sorted(Ts[0])
+        A = Matrix(QQ, [[e.get(m, 0) for m in S] for e in exps])
+        if A.rank() < W.nrows():
+            continue
+        B = Matrix(QQ, [[t[m] for m in S] for t in Ts])
+        M = A.solve_left(B)
+        if M * A != B:
+            continue
+        if M == M[0, 0] * M.parent().identity_matrix():
+            continue        # T(p) is scalar on W: try the next prime
+        fac = charpoly(M).factor()
+        found, how = [], [(p, sorted([int(g.degree()), int(e)] for g, e in fac))]
+        for g, e in fac:
+            if e == 1:
+                found += [(Kg, u * W.change_ring(Kg)) for Kg, u in _eigenvector(M, g)]
+            else:
+                W2 = (g(M) ** e).left_kernel().basis_matrix() * W
+                f2, h2 = _split(W2, basis, N, k, prec, tuple(q for q in primes if q != p))
+                found += f2
+                how += h2
+        return found, how
+    return [], []
 
 
 # ---------------------------------------------------------------- the db orbit and the embedding
@@ -835,12 +941,12 @@ def normalize(N, k, K, d, prec, name):
     """Check that the expansion d (coefficients in K) is an eigenvector, match it to a db orbit,
     and write it in that orbit's Hecke ring basis, normalized; see the module docstring."""
     lam, nchk = {}, {}
-    for p in (2, 3, 5):
+    for p in (2, 3, 5, 7, 11, 13):         # 7, 11, 13: where (2, 3, 5) leave two orbits (e.g. level 66)
         if N % p:
             x, nchk[p] = eigenvalue(p, d, N, k, prec)
             if x is not None:
                 lam[p] = x
-    assert lam, "no good p in (2, 3, 5) gives an eigenvalue"
+    assert lam, "no good p <= 13 gives an eigenvalue"
     f, h, Kd, B, s = match_orbit(N, k, K, lam)
     Bi = B.inverse()
     raw = {m: coordinates(c, Kd, B, Bi, s) for m, c in d.items() if c != 0}
