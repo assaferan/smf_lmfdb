@@ -2,15 +2,18 @@
 Load the Fourier coefficients written by qexp_batch (stage 2, PREFIX.json) into smf_qexp_reduction,
 smf_qexp_coeffs and the qexp_* columns of smf_hecke_nf, then read them back.
 
-    sage -python -m smf_lmfdb.db_tables.load_qexp PREFIX.json [--dry]
+    sage -python -m smf_lmfdb.db_tables.load_qexp PREFIX.json [--dry] [--replace]
 
 Run it from the lmfdb root with editor credentials (PYTHONPATH=.).  The whole sequence, with the
 independent check, the rebuild of smf_qexp_short and the removal of the backup tables, is
 load_qexp.sh.
 
 1. Orbits whose coefficients are already in the db: if O' = H (qexp_order_index 1) the new rows must
-   equal the stored ones and are left alone; otherwise the stored rows are replaced.  Orbits not in
-   the db are inserted.  smf_qexp_reduction is per level: the file's levels must have no rows yet.
+   equal the stored ones and are left alone; otherwise the stored rows are replaced.  With
+   --replace, an orbit with O' = H whose rows differ is replaced too, but only if the new rows are
+   the stored ones times one matrix in GL_d(Z) on every class (the same form, normalized with
+   another unit: the normalization fixes a form only up to a unit).  Orbits not in the db are
+   inserted.  smf_qexp_reduction is per level: the file's levels must have no rows yet.
 2. Before any write: PREFIX_backup.json, with the coefficient rows to be replaced and the qexp_*
    columns of every smf_hecke_nf row with coefficients.
 3. smf_hecke_nf: qexp_prec, qexp_order_index, qexp_order_numerators/denominators, qexp_ideal_index
@@ -26,6 +29,7 @@ import json
 import sys
 
 from lmfdb import db
+from sage.all import QQ, ZZ, Matrix
 
 NUMERIC_MAX = 10**131072   # smf_qexp_coeffs.coeff is numeric[]
 QEXP_COLS = ['qexp_prec', 'qexp_order_index', 'qexp_order_numerators', 'qexp_order_denominators', 'qexp_ideal_index', 'qexp_ideal']
@@ -43,11 +47,23 @@ def flat(v):
     return [int(x) for x in v] if v else None
 
 
+def unit_change(old, new):
+    """True if new = old * M on every class for one M with integer entries and det +-1."""
+    if set(old) != set(new):
+        return False
+    ks = sorted(old)
+    A = Matrix(QQ, [old[t] for t in ks])
+    B = Matrix(QQ, [new[t] for t in ks])
+    piv = A.pivot_rows()
+    M = A.matrix_from_rows(piv).solve_right(B.matrix_from_rows(piv))
+    return A * M == B and all(x in ZZ for x in M.list()) and M.det() in (1, -1)
+
+
 def arr(a):
     return "{" + ",".join(arr(x) if isinstance(x, list) else str(x) for x in a) + "}"
 
 
-def main(fname, dry):
+def main(fname, dry, allow_replace=False):
     D = json.load(open(fname))
     R, C, H = db.smf_qexp_reduction, db.smf_qexp_coeffs, db.smf_hecke_nf
     for col in QEXP_COLS:
@@ -62,15 +78,18 @@ def main(fname, dry):
         new = {key(r): r['coeff'] for r in D['coeffs'] if r['hecke_orbit_code'] == c}
         old = {key(r): r['coeff'] for r in C.search({'hecke_orbit_code': c}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])}
         assert set(new) == set(old), "orbit %s: other classes" % code_label[c]
-        if hnf[code_label[c]]['qexp_order_index'] == 1:
-            assert new == old, "orbit %s: O' = H but the coefficients differ" % code_label[c]
+        if new == old:
             same.append(c)
+        elif hnf[code_label[c]]['qexp_order_index'] != 1:
+            replace.append(c)
         else:
+            assert allow_replace, "orbit %s: O' = H but the coefficients differ (--replace to replace a unit change)" % code_label[c]
+            assert unit_change(old, new), "orbit %s: the coefficients differ by more than a unit" % code_label[c]
             replace.append(c)
     fresh = [c for c in codes if c not in in_db]
     levels = sorted({r['level'] for r in D['reduction']})
     assert R.count({'level': {'$in': levels}}) == 0, "reduction rows exist at some level"
-    print("unchanged (O' = H):", len(same), " replaced:", sorted(code_label[c] for c in replace),
+    print("unchanged:", len(same), " replaced:", sorted(code_label[c] for c in replace),
           " new:", sorted(code_label[c] for c in fresh), " new levels:", levels, flush=True)
     print("not principal:", [(l, r['qexp_ideal_index']) for l, r in sorted(hnf.items()) if r['qexp_ideal_index'] != 1], flush=True)
     if dry:
@@ -117,4 +136,4 @@ def main(fname, dry):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1], '--dry' in sys.argv)
+    main(sys.argv[1], '--dry' in sys.argv, '--replace' in sys.argv)
