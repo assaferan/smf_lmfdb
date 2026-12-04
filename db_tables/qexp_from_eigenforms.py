@@ -149,8 +149,9 @@ def hecke(p, d, N, k, prec):
 
 def _bad_images(m, p, N, k):
     """[(index or None, weight)] for T(p), p || N, at the index m = (N n, r, mm): Lemma 4.4 of
-    Poor-Shurman-Yuen, arXiv:2302.00764 (arithmetic normalization, so the eigenvalues are the
-    lambda_p of smf_hecke_nf),
+    Poor-Shurman-Yuen, arXiv:2302.00764, derived there from the double coset decomposition of
+    T(p) in R. Schmidt, Packet structure and paramodular forms, Trans. AMS 370 (2018) 3085-3112
+    (arithmetic normalization, so the eigenvalues are the lambda_p of smf_hecke_nf),
         a(t; T(p) f) = a(p t) + p^(k-2) sum_x a(t[[1,0],[-x,p]] / p) + p^(k-2) sum_y a(t[[p,N M y],[0,1]] / p)
                      + p^(2k-3) a(t / p) + p^(k-3) e a(t[[a p, N],[c, p]] / p),
     with t = [[mm, r/2],[r/2, N n]] (their N | t_22), t[u] = u' t u, M = (N/p)^(-1) mod p,
@@ -221,8 +222,9 @@ def hecke_any(p, d, N, k, prec):
 
 def eigenvalue(p, d, N, k, prec):
     """lambda with T(p) f = lambda f at every index where T(p) f is determined, and the number of
-    those indices; None if f vanishes at all of them (and so does T(p) f: no information)."""
-    Tp = hecke(p, d, N, k, prec)
+    those indices; None if f vanishes at all of them (and so does T(p) f: no information).
+    p is good or p || N (hecke_any)."""
+    Tp = hecke_any(p, d, N, k, prec)
     nz = [m for m in Tp if d.get(m, 0) != 0]
     if not nz:
         assert all(v == 0 for v in Tp.values()), "T(%d): not an eigenvector (f = 0 where T(%d) f is known, T(%d) f != 0)" % (p, p, p)
@@ -1025,7 +1027,18 @@ def normalize(N, k, K, d, prec, name):
             if x is not None:
                 lam[p] = x
     assert lam, "no good p <= 13 gives an eigenvalue"
-    f, h, Kd, B, s = match_orbit(N, k, K, lam)
+    try:
+        f, h, Kd, B, s = match_orbit(N, k, K, lam)
+    except AssertionError as e:
+        if ': 0 db orbits match' in str(e):
+            raise
+        # several orbits share every good eigenvalue we can read (2.K.70.4.0.a.c, .e): add p || N
+        for p in (2, 3, 5, 7, 11, 13):
+            if N % p == 0 and N % (p * p):
+                x, nchk[p] = eigenvalue(p, d, N, k, prec)
+                if x is not None:
+                    lam[p] = x
+        f, h, Kd, B, s = match_orbit(N, k, K, lam)
     Bi = B.inverse()
     raw = {m: coordinates(c, Kd, B, Bi, s) for m, c in d.items() if c != 0}
     L = lcm([x.denominator() for v in raw.values() for x in v])
