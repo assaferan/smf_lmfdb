@@ -224,7 +224,11 @@ def space_eigenforms(fnames):
         if A.rank() < n:
             continue
         B = Matrix(QQ, [[T[m] for m in S] for T in Ts])
-        M = A.solve_left(B)
+        try:
+            M = A.solve_left(B)
+        except ValueError:      # T(p) V is not in V: a span short of the whole cusp space
+            diag['stable'][p] = False
+            continue
         diag['stable'][p] = bool(M * A == B)
         if diag['stable'][p]:
             Ms[p] = M
@@ -271,9 +275,11 @@ def eigenforms_from_db(N, k, prec, basis, diag, primes=(2, 3, 5, 7, 11, 13, 17, 
     """When T(p) is determined on the whole span for no good p (one small good prime and a short
     precision, e.g. levels 66, 70, 78): for each newform of the db space, the f in the span with
     T(p) f = lambda_p f at every index where T(p) f is determined, for the good primes p in turn
-    (lambda_p from smf_hecke_nf), over the Hecke field.  The span is the whole cusp space, so the
-    eigenform is among these f; when they form a line, it is the eigenform.  Orbits whose line is
-    not cut out by these primes are reported in diag['db_kernel'] and give no form."""
+    (lambda_p from smf_hecke_nf), over the Hecke field.  Also used when the span is short of the
+    cusp space and not T(p)-stable (the Borcherds products ran out before the dimension).  When
+    the eigenform is in the span it is among these f, and when they form a line it is the
+    eigenform.  Orbits whose kernel is not a line (0 when the eigenform is outside the span) are
+    reported in diag['db_kernel'] and give no form."""
     diag['method'] = 'db eigenvalues'
     diag['db_kernel'] = {}
     good = [p for p in primes if N % p]
