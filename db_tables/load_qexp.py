@@ -1,0 +1,120 @@
+"""
+Load the Fourier coefficients written by qexp_batch (stage 2, PREFIX.json) into smf_qexp_reduction,
+smf_qexp_coeffs and the qexp_* columns of smf_hecke_nf, then read them back.
+
+    sage -python -m smf_lmfdb.db_tables.load_qexp PREFIX.json [--dry]
+
+Run it from the lmfdb root with editor credentials (PYTHONPATH=.).  The whole sequence, with the
+independent check, the rebuild of smf_qexp_short and the removal of the backup tables, is
+load_qexp.sh.
+
+1. Orbits whose coefficients are already in the db: if O' = H (qexp_order_index 1) the new rows must
+   equal the stored ones and are left alone; otherwise the stored rows are replaced.  Orbits not in
+   the db are inserted.  smf_qexp_reduction is per level: the file's levels must have no rows yet.
+2. Before any write: PREFIX_backup.json, with the coefficient rows to be replaced and the qexp_*
+   columns of every smf_hecke_nf row with coefficients.
+3. smf_hecke_nf: qexp_prec, qexp_order_index, qexp_order_numerators/denominators, qexp_ideal_index
+   and qexp_ideal are written for the orbits of the file only.  Other rows are not touched (an
+   earlier version reset qexp_ideal_index to 1 on every row; see the history of this file).
+4. Read back: the coefficients of every inserted orbit and the qexp_* columns of every row of the
+   file.  Any difference raises, so the exit code is nonzero.
+
+--dry: only step 1's checks and the summary; nothing is written.  The writes are not one
+transaction: if a step fails, restore from the backup (and smf_hecke_nf from its _old table).
+"""
+import json
+import sys
+
+from lmfdb import db
+
+NUMERIC_MAX = 10**131072   # smf_qexp_coeffs.coeff is numeric[]
+QEXP_COLS = ['qexp_prec', 'qexp_order_index', 'qexp_order_numerators', 'qexp_order_denominators', 'qexp_ideal_index', 'qexp_ideal']
+
+
+def key(r):
+    return (r['hecke_orbit_code'], tuple(r['qf_legendre']), tuple(r['qf_tag']))
+
+
+def ints(v):
+    return [[int(x) for x in row] for row in v] if v else None
+
+
+def flat(v):
+    return [int(x) for x in v] if v else None
+
+
+def arr(a):
+    return "{" + ",".join(arr(x) if isinstance(x, list) else str(x) for x in a) + "}"
+
+
+def main(fname, dry):
+    D = json.load(open(fname))
+    R, C, H = db.smf_qexp_reduction, db.smf_qexp_coeffs, db.smf_hecke_nf
+    for col in QEXP_COLS:
+        assert col in H.search_cols, "smf_hecke_nf has no column %s" % col
+    assert all(abs(x) < NUMERIC_MAX for r in D['coeffs'] for x in r['coeff']), "numeric overflow"
+    codes = sorted({r['hecke_orbit_code'] for r in D['coeffs']})
+    in_db = [c for c in codes if C.exists({'hecke_orbit_code': c})]
+    hnf = {r['label']: r for r in D['hecke_nf']}
+    code_label = {r['hecke_orbit_code']: r['label'] for r in db.smf_newforms.search({'hecke_orbit_code': {'$in': codes}}, ['hecke_orbit_code', 'label'])}
+    same, replace = [], []
+    for c in in_db:
+        new = {key(r): r['coeff'] for r in D['coeffs'] if r['hecke_orbit_code'] == c}
+        old = {key(r): r['coeff'] for r in C.search({'hecke_orbit_code': c}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])}
+        assert set(new) == set(old), "orbit %s: other classes" % code_label[c]
+        if hnf[code_label[c]]['qexp_order_index'] == 1:
+            assert new == old, "orbit %s: O' = H but the coefficients differ" % code_label[c]
+            same.append(c)
+        else:
+            replace.append(c)
+    fresh = [c for c in codes if c not in in_db]
+    levels = sorted({r['level'] for r in D['reduction']})
+    assert R.count({'level': {'$in': levels}}) == 0, "reduction rows exist at some level"
+    print("unchanged (O' = H):", len(same), " replaced:", sorted(code_label[c] for c in replace),
+          " new:", sorted(code_label[c] for c in fresh), " new levels:", levels, flush=True)
+    print("not principal:", [(l, r['qexp_ideal_index']) for l, r in sorted(hnf.items()) if r['qexp_ideal_index'] != 1], flush=True)
+    if dry:
+        return
+
+    # backup
+    bk = {'coeffs': list(C.search({'hecke_orbit_code': {'$in': replace}}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])),
+          'hecke_nf': list(H.search({'qexp_prec': {'$exists': True}}, ['label'] + QEXP_COLS))}
+    json.dump(bk, open(fname.replace('.json', '_backup.json'), 'w'), default=int)
+    print("backup:", len(bk['coeffs']), "coefficient rows,", len(bk['hecke_nf']), "hecke_nf rows", flush=True)
+
+    # rows
+    n0 = (R.count(), C.count())
+    for c in replace:
+        C.delete({'hecke_orbit_code': c})
+    if D['reduction']:
+        R.insert_many(D['reduction'])
+    C.insert_many([r for r in D['coeffs'] if r['hecke_orbit_code'] in set(replace + fresh)])
+    print("reduction", n0[0], "->", R.count(), " coeffs", n0[1], "->", C.count(), flush=True)
+
+    # smf_hecke_nf: the file's rows only
+    fn = fname.replace('.json', '_hecke_nf.txt')
+    with open(fn, 'w') as f:
+        f.write("label|" + "|".join(QEXP_COLS) + "\n")
+        f.write("text|integer|integer|numeric[]|numeric[]|integer|numeric[]\n\n")
+        for r in D['hecke_nf']:
+            f.write("%s|%d|%d|%s|%s|%d|%s\n" % (r['label'], r['qexp_prec'], r['qexp_order_index'], arr(r['qexp_order_numerators']),
+                                                 arr(r['qexp_order_denominators']), r['qexp_ideal_index'], arr(r['qexp_ideal']) if r['qexp_ideal'] else r'\N'))
+    H.update_from_file(fn, label_col='label')
+
+    # read back (the db omits null columns from a row: hence .get)
+    for c in replace + fresh:
+        new = {key(r): r['coeff'] for r in D['coeffs'] if r['hecke_orbit_code'] == c}
+        got = {key(r): [int(x) for x in r['coeff']] for r in C.search({'hecke_orbit_code': c}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])}
+        assert new == got, "orbit %s not read back" % code_label[c]
+    got = {r['label']: r for r in H.search({'label': {'$in': list(hnf)}}, ['label'] + QEXP_COLS)}
+    bad = [l for l, r in hnf.items() if l not in got
+           or [got[l].get(k) for k in ('qexp_prec', 'qexp_order_index', 'qexp_ideal_index')] != [r['qexp_prec'], r['qexp_order_index'], r['qexp_ideal_index']]
+           or ints(got[l].get('qexp_order_numerators')) != r['qexp_order_numerators']
+           or flat(got[l].get('qexp_order_denominators')) != r['qexp_order_denominators']
+           or ints(got[l].get('qexp_ideal')) != r['qexp_ideal']]
+    print("orbits read back:", len(replace + fresh), " hecke_nf rows read back:", len(hnf) - len(bad), "of", len(hnf), bad, flush=True)
+    assert not bad, "smf_hecke_nf rows not read back: %s" % bad
+
+
+if __name__ == '__main__':
+    main(sys.argv[1], '--dry' in sys.argv)
