@@ -147,10 +147,84 @@ def hecke(p, d, N, k, prec):
     return out
 
 
+def _bad_images(m, p, N, k):
+    """[(index or None, weight)] for T(p), p || N, at the index m = (N n, r, mm): Lemma 4.4 of
+    Poor-Shurman-Yuen, arXiv:2302.00764, derived there from the double coset decomposition of
+    T(p) in R. Schmidt, Packet structure and paramodular forms, Trans. AMS 370 (2018) 3085-3112
+    (arithmetic normalization, so the eigenvalues are the lambda_p of smf_hecke_nf),
+        a(t; T(p) f) = a(p t) + p^(k-2) sum_x a(t[[1,0],[-x,p]] / p) + p^(k-2) sum_y a(t[[p,N M y],[0,1]] / p)
+                     + p^(2k-3) a(t / p) + p^(k-3) e a(t[[a p, N],[c, p]] / p),
+    with t = [[mm, r/2],[r/2, N n]] (their N | t_22), t[u] = u' t u, M = (N/p)^(-1) mod p,
+    a p - c N/p = 1, e = p - 1 if p | r and -1 otherwise.  None: not an index of the support."""
+    A, B, C = m
+    t = Matrix(QQ, [[C, QQ(B) / 2], [QQ(B) / 2, A]])
+    M = ZZ(N // p).inverse_mod(p)
+    _, a, c = ZZ(p).xgcd(N // p)
+    c = -c
+
+    def img(u, scale):
+        s = u.transpose() * t * u / scale
+        if s[0, 0] not in ZZ or 2 * s[0, 1] not in ZZ or s[1, 1] not in ZZ or ZZ(s[1, 1]) % N:
+            return None
+        return (int(s[1, 1]), int(2 * s[0, 1]), int(s[0, 0]))
+    one = Matrix(QQ, [[1, 0], [0, 1]])
+    out = [(img(one, QQ(1) / p), 1)]
+    out += [(img(Matrix(QQ, [[1, 0], [-x, p]]), p), p**(k - 2)) for x in range(p)]
+    out += [(img(Matrix(QQ, [[p, N * M * y], [0, 1]]), p), p**(k - 2)) for y in range(p)]
+    out.append((img(one, p), p**(2 * k - 3)))
+    out.append((img(Matrix(QQ, [[a * p, N], [c, p]]), p), QQ(p)**(k - 3) * ((p - 1) if B % p == 0 else -1)))
+    return out
+
+
+_CLASS = {}
+
+
+def _class(m, N):
+    """(class, det) of the index m = (N n, r, mm) under reduce_signed: a(m) = det^k a(class)."""
+    if (m, N) not in _CLASS:
+        qf, tag, det = reduce_signed((m[2], m[1], m[0] // N), N)
+        _CLASS[(m, N)] = ((qf, tag), det)
+    return _CLASS[(m, N)]
+
+
+def hecke_bad(p, d, N, k, prec):
+    """{index: (T(p) f)(index)} for p || N (_bad_images), at every index of the box all of whose
+    images lie in a class with a member in the box (the images of the last term are far outside
+    the box, so the coefficients are read through the classes)."""
+    sgn = lambda det: det**k if det else (1 if k % 2 == 0 else 0)
+    vals = {}
+    for m in box(N, prec):
+        key, det = _class(m, N)
+        vals.setdefault(key, d.get(m, 0) * sgn(det))
+    out = {}
+    for m in box(N, prec):
+        total = 0
+        for i, w in _bad_images(m, p, N, k):
+            if i is None:
+                continue
+            key, det = _class(i, N)
+            if key not in vals:
+                break
+            total += w * vals[key] * sgn(det)
+        else:
+            out[m] = total
+    return out
+
+
+def hecke_any(p, d, N, k, prec):
+    """T(p) at a good p, or at p || N; None at p^2 | N (not implemented)."""
+    if N % p:
+        return hecke(p, d, N, k, prec)
+    if N % (p * p):
+        return hecke_bad(p, d, N, k, prec)
+    return None
+
+
 def eigenvalue(p, d, N, k, prec):
     """lambda with T(p) f = lambda f at every index where T(p) f is determined, and the number of
-    those indices; None if f vanishes at all of them (and so does T(p) f: no information)."""
-    Tp = hecke(p, d, N, k, prec)
+    those indices; None if f vanishes at all of them (and so does T(p) f: no information).
+    p is good or p || N (hecke_any)."""
+    Tp = hecke_any(p, d, N, k, prec)
     nz = [m for m in Tp if d.get(m, 0) != 0]
     if not nz:
         assert all(v == 0 for v in Tp.values()), "T(%d): not an eigenvector (f = 0 where T(%d) f is known, T(%d) f != 0)" % (p, p, p)
@@ -274,16 +348,18 @@ def space_eigenforms(fnames):
 def eigenforms_from_db(N, k, prec, basis, diag, primes=(2, 3, 5, 7, 11, 13, 17, 19, 23)):
     """When T(p) is determined on the whole span for no good p (one small good prime and a short
     precision, e.g. levels 66, 70, 78): for each newform of the db space, the f in the span with
-    T(p) f = lambda_p f at every index where T(p) f is determined, for the good primes p in turn
-    (lambda_p from smf_hecke_nf), over the Hecke field.  Also used when the span is short of the
+    T(p) f = lambda_p f at every index where T(p) f is determined, for the good primes and the
+    p || N in turn (lambda_p from smf_hecke_nf), over the Hecke field.  Also used when the span is short of the
     cusp space and not T(p)-stable (the Borcherds products ran out before the dimension).  When
     the eigenform is in the span it is among these f, and when they form a line it is the
     eigenform.  Orbits whose kernel is not a line (0 when the eigenform is outside the span) are
     reported in diag['db_kernel'] and give no form."""
     diag['method'] = 'db eigenvalues'
     diag['db_kernel'] = {}
-    good = [p for p in primes if N % p]
-    Ts = {p: [hecke(p, e, N, k, prec) for e in basis] for p in good}
+    # the good primes and the p || N (hecke_bad: lambda_p of smf_hecke_nf is that normalization)
+    good = [p for p in primes if N % (p * p)]
+    Ts = {p: [hecke_any(p, e, N, k, prec) for e in basis] for p in good}
+    good = [p for p in good if Ts[p] and Ts[p][0]]
     P = prime_range(100)
     out = []
     for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.0.a' % (N, k)}, ['label', 'hecke_orbit_code']):
@@ -332,7 +408,9 @@ def _split(W, basis, N, k, prec, primes=(2, 3, 5, 7, 11, 13)):
     of W, from the matrix of some T(p) on that subspace alone: T(p) may be determined on a small
     subspace (rank of its expansions on the indices where T(p) is known) when it is not on the
     whole span.  Splits recursively; parts that no T(p) splits are dropped (no eigenform comes
-    from them: they are oldforms, whose eigenvalues repeat).  Returns (found, [(p, factors)])."""
+    from them: they are oldforms, whose eigenvalues repeat).  A prime p || N is used through
+    hecke_bad: newforms sharing every good eigenvalue can differ there (2.K.70.4.0.a.c, .e).
+    Returns (found, [(p, factors)])."""
     exps = []
     for w in W.rows():
         e = {}
@@ -342,10 +420,12 @@ def _split(W, basis, N, k, prec, primes=(2, 3, 5, 7, 11, 13)):
                     e[m] = e.get(m, 0) + c * x
         exps.append(e)
     for p in primes:
-        if N % p == 0:
+        if N % (p * p) == 0:
             continue
-        Ts = [hecke(p, e, N, k, prec) for e in exps]
+        Ts = [hecke_any(p, e, N, k, prec) for e in exps]
         S = sorted(Ts[0])
+        if not S:
+            continue
         A = Matrix(QQ, [[e.get(m, 0) for m in S] for e in exps])
         if A.rank() < W.nrows():
             continue
@@ -947,7 +1027,18 @@ def normalize(N, k, K, d, prec, name):
             if x is not None:
                 lam[p] = x
     assert lam, "no good p <= 13 gives an eigenvalue"
-    f, h, Kd, B, s = match_orbit(N, k, K, lam)
+    try:
+        f, h, Kd, B, s = match_orbit(N, k, K, lam)
+    except AssertionError as e:
+        if ': 0 db orbits match' in str(e):
+            raise
+        # several orbits share every good eigenvalue we can read (2.K.70.4.0.a.c, .e): add p || N
+        for p in (2, 3, 5, 7, 11, 13):
+            if N % p == 0 and N % (p * p):
+                x, nchk[p] = eigenvalue(p, d, N, k, prec)
+                if x is not None:
+                    lam[p] = x
+        f, h, Kd, B, s = match_orbit(N, k, K, lam)
     Bi = B.inverse()
     raw = {m: coordinates(c, Kd, B, Bi, s) for m, c in d.items() if c != 0}
     L = lcm([x.denominator() for v in raw.values() for x in v])
