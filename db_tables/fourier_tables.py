@@ -5,6 +5,7 @@ sys.path.append("/home/jean/code/lmfdb")
 from lmfdb import db
 from lmfdb.siegel_modular_forms.web_newform import encode_hecke_orbit
 from common_create_table import generate_table
+from qexp_classes import P1N_lex_minimize  # noqa: F401 (moved there, used below)
 from sage.databases.cremona import cremona_letter_code, class_to_int
 
 def smf_qexp_reduction_col_type():
@@ -250,34 +251,6 @@ def P1N_lex_minimize_naive(vec, level):
     L = [(i * vec) % level for i in ZZ(level).coprime_integers(level)]
     L.sort()
     return L[0]
-
-def P1N_lex_minimize(vec, level):
-    #surely there is a more clever way?
-    a = vec[0,0] % level
-    if a != 0:
-        d = a.gcd(level) % level
-        # need u such that a*u = d mod level, i.e. (a/d)*u = 1 mod (level/d)
-        u = (a // d).inverse_mod(level // d)
-        while not u.gcd(level) == 1:
-            u += (level // d)
-        res = (u * vec) % level
-        if d != 1:
-            # now can multiply b by any v such that dv = d mod level, ie v=1 mod
-            # level/d result satisfies b' = b mod level/d, but not an equivalence.
-            # Could do a more clever thing but it's complicated (multiplicative
-            # structure of (Z/2^kZ)^*, etc
-            mults = [(1 + (level // d) * i) for i in range(d)
-                     if ZZ(level).gcd(1 + (level // d) * i) == 1]
-            b = res[1, 0]
-            m = b
-            for u in mults:
-                m = min(m, (u * b) % level)
-            res[1,0] = m
-    else:
-        b = vec[1,0] % level
-        d = b.gcd(level)
-        res = Matrix([[0],[d]])
-    return res
 
 def orbit_on_P1N(auts, vec, level):
     #TODO: need to keep track of determinant for odd weights
