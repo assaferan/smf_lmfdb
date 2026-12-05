@@ -758,8 +758,11 @@ def least_norm_ideals(I, O, limit=2**20):
     through; for each with a (I O_K)^{-1} = beta_0 O_K principal (PARI under GRH), the beta are beta_0 u,
     u a unit of O_K, with beta_0 u in L.  That depends on u modulo e O_K, e the least integer with
     e beta_0 O_K in L, and J on u modulo m O_K, m the least integer with m O_K in O (then u = u' mod m
-    gives u/u' in O^*); the image of the units in (O_K / E)^*, E = lcm(e, m), is walked breadth first.
-    Only the completeness of the list depends on GRH: each J found is checked exactly."""
+    gives u/u' in O^*).  Both beta_0 u in L and J depend on u only modulo O^* (L and J are O-modules),
+    so u runs over representatives of O_K^* / O^* (unit_coset_reps).  An earlier version walked the
+    image of the units in (O_K / E)^* instead, which exceeds 2^20 residues for a field of degree 14
+    mod 4 (2.K.79.4.0.a.b).  Only the completeness of the list depends on GRH: each J found is
+    checked exactly."""
     K = I[0].parent()
     d = K.degree()
     OK = K.maximal_order()
@@ -772,31 +775,7 @@ def least_norm_ideals(I, O, limit=2**20):
     IOK = K.ideal(I)
     idxI = abs(Matrix(QQ, [oco(y) for y in I]).det())            # [O : I] (I need not lie in O)
     m = lcm([x.denominator() for y in ob for x in oco(y)] + [1])
-    U = K.unit_group(proof=False)
-    gens = [K(g) for g in U.gens_values()]
-    walks = {}
-
-    def walk(E):
-        """The image of the units in (O_K / E)^*: an integer array of residues (O_K-coordinates)
-        and the exponents of a unit in each, breadth first."""
-        if E not in walks:
-            gm = [Matrix(ZZ, [okco(g * b) for b in ob]) for g in gens]     # multiplication by g on O_K-coordinates
-            start = tuple(int(x) % E for x in okco(K(1)))
-            seen = {start: (0,) * len(gens)}
-            todo = [start]
-            while todo:
-                assert len(seen) < limit, "too many unit residues mod %d" % E
-                r = todo.pop(0)
-                v = vector(ZZ, r)
-                for i, G in enumerate(gm):
-                    r2 = tuple(int(x) % E for x in v * G)
-                    if r2 not in seen:
-                        ex = seen[r]
-                        seen[r2] = ex[:i] + (ex[i] + 1,) + ex[i + 1:]
-                        todo.append(r2)
-            keys = list(seen)
-            walks[E] = (numpy.array(keys, dtype=object), [seen[k] for k in keys])
-        return walks[E]
+    reps = unit_coset_reps(K, oco, limit)
 
     for n in range(1, 10**6):
         found = {}
@@ -806,20 +785,9 @@ def least_norm_ideals(I, O, limit=2**20):
                 continue
             b0 = Q.gens_reduced(proof=False)[0]
             assert K.ideal(b0) == Q
-            e = 1
-            while not all(inL(e * b0 * y) for y in ob):
-                e += 1
-            E = lcm(e, m)
-            R, EX = walk(E)
-            # b0 r in L, for r with O_K-coordinates x: x . C integral, C the matrix of y -> b0 y from
-            # O_K-coordinates to L-coordinates; as integers: x . (D C) = 0 mod D
-            C = Matrix(QQ, [lco(b0 * b) for b in ob])
-            D = lcm([c.denominator() for c in C.list()] + [1])
-            Ci = numpy.array([[int(c) for c in row] for row in (C * D).change_ring(ZZ).rows()], dtype=object)
-            ok = numpy.all((R.dot(Ci)) % int(D) == 0, axis=1)
-            for j in numpy.nonzero(ok)[0]:
-                u = prod([g**x for g, x in zip(gens, EX[j])], K(1))
-                assert inL(b0 * u)
+            for u in reps:
+                if not inL(b0 * u):
+                    continue
                 J = zspan([oco(b0 * u * y) for y in I])      # in O-coordinates
                 assert all(x.denominator() == 1 for v in J for x in v)
                 found.setdefault(tuple(tuple(v) for v in J), b0 * u)
@@ -836,8 +804,11 @@ def least_norm_ideals(I, O, limit=2**20):
 def unit_search(I, O, beta, hco, HI, limit=2**20):
     """A unit u of O_K with I = beta u O', given I O_K = beta O_K, or None.  With L = beta^{-1} I
     (covolume that of O'), I = beta u O' iff u lies in L, and L must contain m O_K, m the exponent of
-    O_K / O'; so only u mod m O_K matters, and the image of the unit group in (O_K / m)^* is walked
-    breadth first (units of K under GRH; a u found is checked exactly, so only None depends on GRH)."""
+    O_K / O'.  I = beta u O' depends on u only modulo O'^*, so u runs over representatives of
+    O_K^* / O'^* (unit_coset_reps, units of K under GRH; a u found is checked exactly, so only None
+    depends on GRH).  An earlier version walked the image of the unit group in (O_K / m)^* breadth
+    first and stopped at 2^20 residues, returning None: for a field of degree 14 that walk did not
+    end in hours (2.K.79.4.0.a.b)."""
     K = beta.parent()
     OK = K.maximal_order()
     ob = [K(x) for x in OK.basis()]
@@ -850,27 +821,9 @@ def unit_search(I, O, beta, hco, HI, limit=2**20):
         return None                       # L does not contain m O_K: I is not beta u O' for any unit u
     MLi = ML.inverse()
     inL = lambda r: all(x.denominator() == 1 for x in vector(QQ, r) * MLi)    # r: O_K-coordinates
-    U = K.unit_group(proof=False)
-    gens = [K(g) for g in U.gens_values()]
-    key = lambda y: tuple(int(x) % m for x in okco(y))
-    red = lambda y: sum(QQ(int(x) % m) * b for x, b in zip(okco(y), ob))
-    start = K(1)
-    seen = {key(start): []}
-    todo = [(start, [])]
-    while todo and len(seen) < limit:
-        r, ex = todo.pop(0)
-        if inL(okco(r)):
-            u = prod([g**e for g, e in zip(gens, ex + [0] * (len(gens) - len(ex)))], K(1)) if ex else K(1)
-            if zspan([hco(beta * u * y) for y in O]) == HI:
-                return u
-        for i, g in enumerate(gens):
-            r2 = red(r * g)
-            k2 = key(r2)
-            if k2 not in seen:
-                ex2 = (ex + [0] * len(gens))[:len(gens)]
-                ex2[i] += 1
-                seen[k2] = ex2
-                todo.append((r2, ex2))
+    for u in unit_coset_reps(K, coords_in(O), limit):
+        if inL(okco(u)) and zspan([hco(beta * u * y) for y in O]) == HI:
+            return u
     return None
 
 
@@ -891,7 +844,19 @@ def basis_rows(O):
 
 
 def order_units(K, oco, samples=None):
-    """Fundamental units of the order O' (oco: coordinates in a Z-basis of O'), under GRH.  With
+    """Fundamental units of the order O' (oco: coordinates in a Z-basis of O'), under GRH: see
+    _order_unit_lattice."""
+    gens, L = _order_unit_lattice(K, oco, samples)
+    if L is None:
+        return gens
+    out = [prod([g**int(x) for g, x in zip(gens, row)], K(1)) for row in L.rows()]
+    assert all(all(x.denominator() == 1 for x in oco(y)) for y in out)
+    return out
+
+
+def _order_unit_lattice(K, oco, samples=None):
+    """(gens, L): the fundamental units g_i of O_K and the lattice L in Z^r of the exponent vectors e
+    with prod g_i^e_i in O' (rows, LLL-reduced), under GRH; L is None if every unit of O_K is in O'.  With
     m O_K in O', a unit of O_K lies in O' iff its class in (O_K/m)^* lies in the subgroup (O'/m)^*.
     In discrete-log coordinates of (O_K/m)^* = prod Z/d_k (ideallog), that subgroup is spanned by
     the logs of random elements of O' prime to m (sampled until the span is stable), and the
@@ -903,7 +868,7 @@ def order_units(K, oco, samples=None):
     ob = [K(x) for x in K.maximal_order().basis()]
     m = lcm([x.denominator() for y in ob for x in oco(y)] + [1])
     if m == 1 or not gens:
-        return gens
+        return gens, None
     C = Matrix(QQ, [oco(K.gen()**i) for i in range(n)]).inverse()   # rows: the basis of O'
     obas = [sum(c * K.gen()**i for i, c in enumerate(row)) for row in C.rows()]
     inO = lambda y: all(x.denominator() == 1 for x in oco(y))
@@ -912,7 +877,7 @@ def order_units(K, oco, samples=None):
     ds = [ZZ(d) for d in M.idealstar(2).gens_orders()]
     k = len(ds)
     if k == 0:
-        return gens
+        return gens, None
     lg = lambda y: [ZZ(t) for t in M.ideallog(y)]
     H = []
     lastdet, stable = None, 0
@@ -933,8 +898,27 @@ def order_units(K, oco, samples=None):
     L = L.LLL()
     L = L.matrix_from_rows([i for i in range(L.nrows()) if L[i] != 0])
     assert L.nrows() == r
-    out = [prod([g**int(x) for g, x in zip(gens, row)], K(1)) for row in L.rows()]
-    assert all(inO(y) for y in out)
+    return gens, L
+
+
+def unit_coset_reps(K, oco, limit=2**20):
+    """Representatives u of O_K^* / O'^* (oco: coordinates in a Z-basis of O'), under GRH: the
+    roots of unity times prod g_i^e_i, e running over the box 0 <= e_i < d_i of the Hermite form of
+    the exponent lattice of O'^* (its diagonal d), which is a full set of representatives of Z^r / L."""
+    gens, L = _order_unit_lattice(K, oco)
+    U = K.unit_group(proof=False)
+    zeta = K(U.torsion_generator())
+    tors = [zeta**j for j in range(U.torsion_generator().order())]
+    if L is None:
+        return tors
+    H = L.echelon_form()
+    d = [abs(int(H[i, i])) for i in range(H.nrows())]
+    assert prod(d, 1) * len(tors) < limit, "O_K^* / O'^* has %d elements" % (prod(d, 1) * len(tors))
+    import itertools
+    out = []
+    for e in itertools.product(*[range(x) for x in d]):
+        u = prod([g**x for g, x in zip(gens, e) if x], K(1))
+        out += [t * u for t in tors]
     return out
 
 
