@@ -804,8 +804,11 @@ def least_norm_ideals(I, O, limit=2**20):
 def unit_search(I, O, beta, hco, HI, limit=2**20):
     """A unit u of O_K with I = beta u O', given I O_K = beta O_K, or None.  With L = beta^{-1} I
     (covolume that of O'), I = beta u O' iff u lies in L, and L must contain m O_K, m the exponent of
-    O_K / O'; so only u mod m O_K matters, and the image of the unit group in (O_K / m)^* is walked
-    breadth first (units of K under GRH; a u found is checked exactly, so only None depends on GRH)."""
+    O_K / O'.  I = beta u O' depends on u only modulo O'^*, so u runs over representatives of
+    O_K^* / O'^* (unit_coset_reps, units of K under GRH; a u found is checked exactly, so only None
+    depends on GRH).  An earlier version walked the image of the unit group in (O_K / m)^* breadth
+    first and stopped at 2^20 residues, returning None: for a field of degree 14 that walk did not
+    end in hours (2.K.79.4.0.a.b)."""
     K = beta.parent()
     OK = K.maximal_order()
     ob = [K(x) for x in OK.basis()]
@@ -818,27 +821,9 @@ def unit_search(I, O, beta, hco, HI, limit=2**20):
         return None                       # L does not contain m O_K: I is not beta u O' for any unit u
     MLi = ML.inverse()
     inL = lambda r: all(x.denominator() == 1 for x in vector(QQ, r) * MLi)    # r: O_K-coordinates
-    U = K.unit_group(proof=False)
-    gens = [K(g) for g in U.gens_values()]
-    key = lambda y: tuple(int(x) % m for x in okco(y))
-    red = lambda y: sum(QQ(int(x) % m) * b for x, b in zip(okco(y), ob))
-    start = K(1)
-    seen = {key(start): []}
-    todo = [(start, [])]
-    while todo and len(seen) < limit:
-        r, ex = todo.pop(0)
-        if inL(okco(r)):
-            u = prod([g**e for g, e in zip(gens, ex + [0] * (len(gens) - len(ex)))], K(1)) if ex else K(1)
-            if zspan([hco(beta * u * y) for y in O]) == HI:
-                return u
-        for i, g in enumerate(gens):
-            r2 = red(r * g)
-            k2 = key(r2)
-            if k2 not in seen:
-                ex2 = (ex + [0] * len(gens))[:len(gens)]
-                ex2[i] += 1
-                seen[k2] = ex2
-                todo.append((r2, ex2))
+    for u in unit_coset_reps(K, coords_in(O), limit):
+        if inL(okco(u)) and zspan([hco(beta * u * y) for y in O]) == HI:
+            return u
     return None
 
 
