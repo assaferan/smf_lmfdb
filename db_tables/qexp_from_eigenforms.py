@@ -202,44 +202,91 @@ def _al_image(m, p, N):
     return (int(s[1, 1]), int(2 * s[0, 1]), int(s[0, 0]))
 
 
-def _class_values(d, N, k, prec):
-    sgn = lambda det: det**k if det else (1 if k % 2 == 0 else 0)
-    vals = {}
-    for m in box(N, prec):
-        key, det = _class(m, N)
-        vals.setdefault(key, d.get(m, 0) * sgn(det))
-    return vals, sgn
+_REPS, _PLANS = {}, {}
 
 
-def _coefficient(i, vals, sgn, p, N, eps):
-    """a(i) from the classes of the box; failing that, eps a(AL(i)) when the Atkin-Lehner sign
-    eps at p is known (even weight: AL is an involution on the classes).  None if unknown."""
+def _sgn(det, k):
+    return det**k if det else (1 if k % 2 == 0 else 0)
+
+
+def _reps(N, k, prec):
+    """{class: (m0, s0)}: the first box index m0 of each class with a member in the box, and the
+    sign with a(class) = s0 a(m0)."""
+    if (N, k, prec) not in _REPS:
+        reps = {}
+        for m in box(N, prec):
+            key, det = _class(m, N)
+            reps.setdefault(key, (m, _sgn(det, k)))
+        _REPS[(N, k, prec)] = reps
+    return _REPS[(N, k, prec)]
+
+
+def _ref(i, p, N, k, prec, eps):
+    """a(i) as [(box index, factor)]: through the class of i; failing that, eps a(AL(i)) when the
+    Atkin-Lehner sign eps at p is known (even weight: AL is an involution on the classes).
+    None if unknown; [] if a(i) = 0."""
+    reps = _reps(N, k, prec)
     key, det = _class(i, N)
-    if key in vals:
-        return vals[key] * sgn(det)
+    if key in reps:
+        m0, s0 = reps[key]
+        return [(m0, _sgn(det, k) * s0)]
     if eps is None:
         return None
     j = _al_image(i, p, N)
     if j is None:
-        return 0
+        return []
     key, det = _class(j, N)
-    return eps * vals[key] * sgn(det) if key in vals else None
+    if key not in reps:
+        return None
+    m0, s0 = reps[key]
+    return [(m0, eps * _sgn(det, k) * s0)]
+
+
+def _plan(kind, p, N, k, prec, eps=None):
+    """The operator as {box index m: {box index m0: c}}, (O f)(m) = sum c f(m0), at every m where
+    it is determined.  Computed once per (kind, p, N, k, prec, eps) and applied to every expansion,
+    so the images and their classes are not recomputed for each element of a basis."""
+    if k % 2:
+        eps = None
+    K = (kind, p, N, k, prec, eps)
+    if K in _PLANS:
+        return _PLANS[K]
+    plan = {}
+    for m in box(N, prec):
+        if kind == 'AL':
+            j = _al_image(m, p, N)
+            refs = [] if j is None else _ref(j, p, N, k, prec, None)
+            if refs is None:
+                continue
+            row = {}
+            for m0, c in refs:
+                row[m0] = row.get(m0, 0) + c
+        else:
+            row, ok = {}, True
+            for i, w in _bad_images(m, p, N, k):
+                if i is None:
+                    continue
+                refs = _ref(i, p, N, k, prec, eps)
+                if refs is None:
+                    ok = False
+                    break
+                for m0, c in refs:
+                    row[m0] = row.get(m0, 0) + w * c
+            if not ok:
+                continue
+        plan[m] = {m0: c for m0, c in row.items() if c}
+    _PLANS[K] = plan
+    return plan
+
+
+def _apply(plan, d):
+    return {m: sum(c * d.get(m0, 0) for m0, c in row.items()) for m, row in plan.items()}
 
 
 def atkin_lehner(p, d, N, k, prec):
     """{index: (f | AL_p)(index)} = a(AL(index); f) at every box index whose image's class is in
     the box (even weight)."""
-    vals, sgn = _class_values(d, N, k, prec)
-    out = {}
-    for m in box(N, prec):
-        j = _al_image(m, p, N)
-        if j is None:
-            out[m] = 0
-            continue
-        key, det = _class(j, N)
-        if key in vals:
-            out[m] = vals[key] * sgn(det)
-    return out
+    return _apply(_plan('AL', p, N, k, prec), d)
 
 
 def hecke_bad(p, d, N, k, prec, eps=None):
@@ -247,22 +294,7 @@ def hecke_bad(p, d, N, k, prec, eps=None):
     images lie in a class with a member in the box (the images of the last term are far outside
     the box, so the coefficients are read through the classes).  With eps (f in the eps-eigenspace
     of the Atkin-Lehner involution at p, even weight) a missing class is read through its image."""
-    if k % 2:
-        eps = None
-    vals, sgn = _class_values(d, N, k, prec)
-    out = {}
-    for m in box(N, prec):
-        total = 0
-        for i, w in _bad_images(m, p, N, k):
-            if i is None:
-                continue
-            v = _coefficient(i, vals, sgn, p, N, eps)
-            if v is None:
-                break
-            total += w * v
-        else:
-            out[m] = total
-    return out
+    return _apply(_plan('T', p, N, k, prec, eps), d)
 
 
 def hecke_any(p, d, N, k, prec, eps=None):
