@@ -533,11 +533,27 @@ def Saito_Kurokawa_lift_dim(k,N,al=0):
      [1, 2, 3, 4, 5, 6, 7, 9, 9, 11, 11, 13, 13, 16, 15, 18, 17, 20],
      [0, 1, 2, 3, 4, 6, 6, 8, 9, 11, 10, 13, 13, 16, 15, 18, 17, 21],
      [0, 1, 2, 4, 4, 6, 7, 9, 9, 12, 11, 14, 14, 17, 16, 20, 18, 22]]
-    
+
+    The space of lifts is the image of J^cusp_{k,N} under the Gritsenko lift, and by
+    Skoruppa-Zagier a newform of level M | N occurs in J^cusp_{k,N} once for each d with
+    d^2 | N/M (the index-raising operators U_d).  The multiplicity is 1 when N is
+    squarefree.  Example #2 (non-squarefree levels; these are dim J^cusp_{k,N}, from
+    weilrep's JacobiForms(N).cusp_forms_dimension(k)):
+    >>> [[Saito_Kurokawa_lift_dim(k,N) for N in [25, 27, 49, 52, 54, 64, 68, 108]]
+    ... for k in [3, 4]] # doctest: +NORMALIZE_WHITESPACE
+    [[1, 1, 3, 3, 2, 3, 4, 5],
+     [3, 3, 7, 7, 6, 8, 9, 13]]
+
+    With al != 0 the lifts are split by Atkin-Lehner signs as before, one copy of each
+    newform.  The signs of the U_d images (d > 1) are not worked out here, so al != 0
+    needs a squarefree N.
     '''
-    def Q(M):
-        return gcd(al,M) if al != 0 else 0
-    return sum([Saito_Kurokawa_new_lift_dim(k,M,al=Q(M)) for M in divisors(N)])
+    if al != 0:
+        assert is_squarefree(N), "Saito_Kurokawa_lift_dim: the Atkin-Lehner split needs a squarefree level"
+        return sum([Saito_Kurokawa_new_lift_dim(k,M,al=gcd(al,M)) for M in divisors(N)])
+    def mult(n):
+        return len([d for d in divisors(n) if n % (d*d) == 0])
+    return sum([mult(N // M) * Saito_Kurokawa_new_lift_dim(k,M) for M in divisors(N)])
 
 # This is the total dimension of the (cuspidal) lifts (see (7) in p. 617)
 def paramodular_new_lift_dim(k,j,N):
