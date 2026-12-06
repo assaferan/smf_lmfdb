@@ -1097,6 +1097,31 @@ def famat_logs(bnf, fa, places, R):
     return [R(o.sage()) for o in out]
 
 
+def balance_logs(la, Lu, w, R):
+    """la - sum x_i l_i over integers x_i and unit log vectors l_i, nearly constant across the places:
+    the log embeddings of a u for a unit u.  All in R: PARI's compact generators can have |log| ~ 1e24
+    (2.K.145.4.0.a), where floats keep no digit and the x_i do not fit in an int64.  The unit logs are
+    LLL-reduced first (scaled to integers); then x is the rounded least-squares solution against the
+    weighted-centred logs, repeated while it moves."""
+    if not Lu:
+        return list(la)
+    m, r = len(la), len(Lu)
+    W = sum(w)
+    sc = R(2)**200
+    _, T = Matrix(ZZ, [[ZZ((x * sc).round()) for x in v] for v in Lu]).LLL(transformation=True)
+    U = [[sum(T[i, j] * Lu[j][s] for j in range(r)) for s in range(m)] for i in range(r)]
+    A = Matrix(R, U)
+    G = A * A.transpose()
+    t = list(la)
+    for _ in range(20):
+        c = sum(wi * ti for wi, ti in zip(w, t)) / W
+        x = [ZZ(y.round()) for y in G.solve_right(A * vector(R, [ti - c for ti in t]))]
+        if not any(x):
+            break
+        t = [ts - sum(xi * U[i][s] for i, xi in enumerate(x)) for s, ts in enumerate(t)]
+    return t
+
+
 def compact_generator(J, prec=3000, nsol=20000):
     """A generator of the principal ideal J found without expanding PARI's generator (that product
     can overflow the PARI stack, e.g. 2.K.61.4.0.a.c).  bnfisprincipal gives the generator a as a
@@ -1119,13 +1144,7 @@ def compact_generator(J, prec=3000, nsol=20000):
     la = famat_logs(bnf, res[1], places, R)
     U = bnf.bnfunits()[0]
     Lu = [famat_logs(bnf, U[i], places, R) for i in range(len(U) - 1)]     # the last one is torsion
-    t = la
-    if Lu:
-        A = numpy.array([[float(x) for x in v] for v in Lu])              # units x places
-        b = numpy.array([float(x) for x in la])
-        b = b - (numpy.array(w) @ b) / sum(w)
-        x = numpy.rint(numpy.linalg.lstsq(A.T, -b, rcond=None)[0]).astype(int)
-        t = [l + sum(int(xi) * v[i] for xi, v in zip(x, Lu)) for i, l in enumerate(la)]
+    t = balance_logs(la, Lu, w, R)
     basis = [K(y) for y in J.basis()]
     sc = R(2)**60
     def row(y):
@@ -1139,7 +1158,8 @@ def compact_generator(J, prec=3000, nsol=20000):
     nJ = J.norm()
     elt = lambda co: sum(ZZ(c) * y for c, y in zip(co, basis))
     cands = [[int(T[i, j]) for j in range(n)] for i in range(n)]
-    M = GSO.Mat(A)
+    # mpfr: with large entries a double GSO leaves the exponent range and fplll aborts
+    M = GSO.Mat(A, float_type="mpfr")
     M.update_gso()
     try:
         for _, co in Enumeration(M, nr_solutions=nsol).enumerate(0, n, float(2 * n) * float(sc)**2, 0):
