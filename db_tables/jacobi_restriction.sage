@@ -39,11 +39,13 @@ t0 = time.time()
 # 1. Jacobi bases
 bases = {}
 for m in range(1, M + 1):
-    # Not weilrep's theta-block shortcut: in weight <= 3, when the space has dimension < 3, it
-    # returns theta blocks that need not be modular.  At index 26 in weight 3 its form is not
-    # phi|V_2 for phi spanning J_{3,13}, and the product with phi is not in J_{6,39}; so the
-    # kernel at N = 13 lost the Gritsenko lift (dim 0 instead of 1).
+    # Not weilrep's theta-block shortcut (weight <= 3, dimension < 3): it applies V_l to a theta
+    # block of index N m / l computed to the requested precision, so the form it returns is known
+    # only to q^((P - m) / l).  At index 26 in weight 3 it had precision 6 instead of 14, the
+    # missing coefficients read as 0 by dict(), and the kernel at N = 13 lost the Gritsenko lift.
     B = JacobiForms(N * m).cusp_forms_basis(k, P - m, try_theta_blocks=False)
+    short = [phi.precision() for phi in B if phi.precision() < P - m]
+    assert not short, "index %d: weilrep basis to precision %s < %d" % (N * m, short, P - m)
     bases[m] = [phi.dict() for phi in B]
     print("m=%d index %d: dim %d  (%.0f s)" % (m, N * m, len(B), time.time() - t0), flush=True)
 var = [(m, i) for m in range(1, M + 1) for i in range(len(bases[m]))]
