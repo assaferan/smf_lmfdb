@@ -20,7 +20,8 @@ as level_N_weight_k_jr_{plus,minus}.txt in Williams' format, for qexp_batch.
 
 Checked at N = 69, k = 4, eps = +1: kernel dimension 14 = dim S_4(K(69)) from M = 3 on, the 11
 known forms (SK lifts and Borcherds products) in it, and the 14 forms give all four newform orbits,
-the nonlifts 69.a and 69.b among them.
+the nonlifts 69.a and 69.b among them.  At N = 13, k = 3, eps = +1: kernel dimension 1, the
+Gritsenko lift of J_{3,13} (the db's 13.3.0.a.a).
 
 Needs weilrep on the path; qexp_classes has no lmfdb imports.
 """
@@ -38,7 +39,11 @@ t0 = time.time()
 # 1. Jacobi bases
 bases = {}
 for m in range(1, M + 1):
-    B = JacobiForms(N * m).cusp_forms_basis(k, P - m)
+    # Not weilrep's theta-block shortcut: in weight <= 3, when the space has dimension < 3, it
+    # returns theta blocks that need not be modular.  At index 26 in weight 3 its form is not
+    # phi|V_2 for phi spanning J_{3,13}, and the product with phi is not in J_{6,39}; so the
+    # kernel at N = 13 lost the Gritsenko lift (dim 0 instead of 1).
+    B = JacobiForms(N * m).cusp_forms_basis(k, P - m, try_theta_blocks=False)
     bases[m] = [phi.dict() for phi in B]
     print("m=%d index %d: dim %d  (%.0f s)" % (m, N * m, len(B), time.time() - t0), flush=True)
 var = [(m, i) for m in range(1, M + 1) for i in range(len(bases[m]))]
