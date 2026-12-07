@@ -783,7 +783,7 @@ def least_norm_ideals(I, O, limit=2**20):
             Q = a / IOK
             if not Q.is_principal(proof=False):
                 continue
-            b0 = Q.gens_reduced(proof=False)[0]
+            b0 = ideal_generator(Q, Q.gens())     # with the compact fallback: gens_reduced can overflow (2.K.145.4.0.a)
             assert K.ideal(b0) == Q
             for u in reps:
                 if not inL(b0 * u):
@@ -1068,14 +1068,16 @@ def ideal_generator(J, els):
             return x
     if not J.is_principal(proof=False):
         return None
-    try:
-        alarm(GENERATOR_TIMEOUT)
-        al = J.gens_reduced(proof=False)[0]
-        cancel_alarm()
-    except (PariError, AlarmInterrupt):    # expanding PARI's generator overflowed the stack or took too long
-        cancel_alarm()
-        al = compact_generator(J)
-        if al is None:
+    # The compact form first: expanding PARI's generator can take hours or overflow the stack
+    # (2.K.71.4.0.a.c, 2.K.145.4.0.a), while compact_generator takes seconds there.
+    al = compact_generator(J)
+    if al is None:
+        try:
+            alarm(GENERATOR_TIMEOUT)
+            al = J.gens_reduced(proof=False)[0]
+            cancel_alarm()
+        except (PariError, AlarmInterrupt):
+            cancel_alarm()
             raise
     assert J.number_field().ideal(al) == J
     return al
@@ -1095,6 +1097,31 @@ def famat_logs(bnf, fa, places, R):
         e = fa[j, 1]
         out = [o + e * (g.subst(v, r) if g.type() == 't_POL' else g * one).abs().log() for o, r in zip(out, roots)]
     return [R(o.sage()) for o in out]
+
+
+def balance_logs(la, Lu, w, R):
+    """la - sum x_i l_i over integers x_i and unit log vectors l_i, nearly constant across the places:
+    the log embeddings of a u for a unit u.  All in R: PARI's compact generators can have |log| ~ 1e24
+    (2.K.145.4.0.a), where floats keep no digit and the x_i do not fit in an int64.  The unit logs are
+    LLL-reduced first (scaled to integers); then x is the rounded least-squares solution against the
+    weighted-centred logs, repeated while it moves."""
+    if not Lu:
+        return list(la)
+    m, r = len(la), len(Lu)
+    W = sum(w)
+    sc = R(2)**200
+    _, T = Matrix(ZZ, [[ZZ((x * sc).round()) for x in v] for v in Lu]).LLL(transformation=True)
+    U = [[sum(T[i, j] * Lu[j][s] for j in range(r)) for s in range(m)] for i in range(r)]
+    A = Matrix(R, U)
+    G = A * A.transpose()
+    t = list(la)
+    for _ in range(20):
+        c = sum(wi * ti for wi, ti in zip(w, t)) / W
+        x = [ZZ(y.round()) for y in G.solve_right(A * vector(R, [ti - c for ti in t]))]
+        if not any(x):
+            break
+        t = [ts - sum(xi * U[i][s] for i, xi in enumerate(x)) for s, ts in enumerate(t)]
+    return t
 
 
 def compact_generator(J, prec=3000, nsol=20000):
@@ -1119,15 +1146,13 @@ def compact_generator(J, prec=3000, nsol=20000):
     la = famat_logs(bnf, res[1], places, R)
     U = bnf.bnfunits()[0]
     Lu = [famat_logs(bnf, U[i], places, R) for i in range(len(U) - 1)]     # the last one is torsion
-    t = la
-    if Lu:
-        A = numpy.array([[float(x) for x in v] for v in Lu])              # units x places
-        b = numpy.array([float(x) for x in la])
-        b = b - (numpy.array(w) @ b) / sum(w)
-        x = numpy.rint(numpy.linalg.lstsq(A.T, -b, rcond=None)[0]).astype(int)
-        t = [l + sum(int(xi) * v[i] for xi, v in zip(x, Lu)) for i, l in enumerate(la)]
+    t = balance_logs(la, Lu, w, R)
     basis = [K(y) for y in J.basis()]
-    sc = R(2)**60
+    # The balancing leaves t spread over the regulator scale (about 120 at 2.K.145.4.0.a), so the
+    # weights exp(-t_s) span e^120; the scale keeps 60 bits at the smallest weight, or the lattice
+    # rounds to a degenerate one (LLL then returns entries in {-1, 0, 1}).
+    e = 60 + int((max(t) / R(2).log()).ceil())
+    sc = R(2)**e
     def row(y):
         out = []
         for s, ts in zip(places, t):
@@ -1139,10 +1164,11 @@ def compact_generator(J, prec=3000, nsol=20000):
     nJ = J.norm()
     elt = lambda co: sum(ZZ(c) * y for c, y in zip(co, basis))
     cands = [[int(T[i, j]) for j in range(n)] for i in range(n)]
-    M = GSO.Mat(A)
+    # mpfr: with large entries a double GSO leaves the exponent range and fplll aborts
+    M = GSO.Mat(A, float_type="mpfr")
     M.update_gso()
     try:
-        for _, co in Enumeration(M, nr_solutions=nsol).enumerate(0, n, float(2 * n) * float(sc)**2, 0):
+        for _, co in Enumeration(M, nr_solutions=nsol).enumerate(0, n, float(2 * n), 2 * e):
             co = [int(round(c)) for c in co]
             cands.append([sum(co[i] * int(T[i, j]) for i in range(n)) for j in range(n)])
     except EnumerationError:
