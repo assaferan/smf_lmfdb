@@ -22,6 +22,11 @@ def flat(v):
     return [int(x) for x in v] if v else None
 
 
+def coeff_ints(c):
+    """A stored coefficient as ints: a list (scalar weight) or a list of lists (j > 0)."""
+    return [coeff_ints(x) for x in c] if isinstance(c, list) and c and isinstance(c[0], list) else [int(x) for x in c]
+
+
 def main(fname):
     D = json.load(open(fname))
     C, R, H = db.smf_qexp_coeffs, db.smf_qexp_reduction, db.smf_hecke_nf
@@ -31,7 +36,7 @@ def main(fname):
     coeff_bad = []
     for c in codes:
         new = {key(r): r['coeff'] for r in D['coeffs'] if r['hecke_orbit_code'] == c}
-        got = {key(r): [int(x) for x in r['coeff']] for r in C.search({'hecke_orbit_code': c}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])}
+        got = {key(r): coeff_ints(r['coeff']) for r in C.search({'hecke_orbit_code': c}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])}
         if new != got:
             coeff_bad.append(label.get(c, c))
     levels = sorted({r['level'] for r in D['reduction']})

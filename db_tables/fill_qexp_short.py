@@ -2,15 +2,17 @@
 Fill smf_qexp_short, the short fully expanded Fourier expansions shown on the newform pages,
 from smf_qexp_coeffs (one coefficient per class) and smf_qexp_reduction (the classes).
 
-For each orbit with stored coefficients, of level N and weight (k, 0), and each index
+For each orbit with stored coefficients, of level N and weight (k, j), and each index
 T = [n, r, N m] (the matrix [[n, r/2], [r/2, N m]], i.e. the term q_1^n q_12^r q_2^(N m)) with
-1 <= n, m <= B and 4 N n m > r^2, it writes a(T) = (s_T s_rep)^k a(rep): the class of T and the
-signs s come from qexp_from_eigenforms.reduce_signed (s = 0: a(T) = 0 in odd weight), and rep is
-the representative stored in smf_qexp_reduction.  B is the largest bound <= BMAX for which every
+1 <= n, m <= B and 4 N n m > r^2, it writes a(T) from a(rep), rep the representative of the class
+of T stored in smf_qexp_reduction.  Scalar weight (j = 0): a(T) = (s_T s_rep)^k a(rep), the class
+of T and the signs s from qexp_from_eigenforms.reduce_signed (s = 0: a(T) = 0 in odd weight).
+Weight det^k Sym^j: a(T) = det(U)^k Sym^j(U^T) a(rep) with T = U^T rep U (qexp_classes:
+class_transform and act), a (j + 1) x d array.  B is the largest bound <= BMAX for which every
 such T has a stored class.
 
-Columns: hecke_orbit_code, qf = [n, r, N m], trace = n + N m, index = 0 (scalar weight), coeff =
-the coordinates of a(T), as in smf_qexp_coeffs.
+Columns: hecke_orbit_code, qf = [n, r, N m], trace = n + N m, index = 0, coeff = the coordinates
+of a(T), as in smf_qexp_coeffs (1-D for scalar weight, (j + 1) x d for j > 0).
 
 Dry run: writes PREFIX.txt and prints the counts.  --apply: reloads smf_qexp_short from it and
 reads it back; it changes coeff to numeric[] (as smf_qexp_coeffs.coeff) if it is not yet, and
@@ -28,6 +30,7 @@ from lmfdb import db
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qexp_from_eigenforms import reduce_signed  # noqa: E402
+from qexp_classes import class_transform, act  # noqa: E402
 
 
 def box(N, B):
@@ -49,6 +52,15 @@ def classes_of_level(args):
     return N, out, srep
 
 
+def pg_array(v):
+    """A (nested) list of ints in the text format of a postgres array."""
+    return "{" + ",".join(pg_array(x) if isinstance(x, list) else str(int(x)) for x in v) + "}"
+
+
+def coeff_ints(c):
+    return [coeff_ints(x) for x in c] if isinstance(c, list) and c and isinstance(c[0], list) else [int(x) for x in c]
+
+
 def main(bmax=7, datafile='smf_qexp_short', procs=8, apply=False):
     codes = sorted({r['hecke_orbit_code'] for r in db.smf_qexp_coeffs.search({}, ['hecke_orbit_code'])})
     forms = {f['hecke_orbit_code']: f for f in db.smf_newforms.search({'hecke_orbit_code': {'$in': codes}},
@@ -61,13 +73,14 @@ def main(bmax=7, datafile='smf_qexp_short', procs=8, apply=False):
     with Pool(procs) as pool:
         cls = {N: (out, srep) for N, out, srep in pool.imap_unordered(classes_of_level, [(N, bmax, reps[N]) for N in levels])}
     rows = []
+    transforms = {}     # level -> {T: U}, for the vector-valued orbits
     for code in codes:
         f = forms.get(code)
         if f is None:
             print("  orbit %d: no newform row, skipped" % code)
             continue
         N, (k, j) = f['level'], f['weight']
-        assert f['family'] == 'K' and j == 0, f
+        assert f['family'] == 'K', f
         co = {(tuple(c['qf_legendre']), tuple(c['qf_tag'])): c['coeff']
               for c in db.smf_qexp_coeffs.search({'hecke_orbit_code': code}, ['qf_legendre', 'qf_tag', 'coeff'])}
         out, srep = cls[N]
@@ -76,6 +89,15 @@ def main(bmax=7, datafile='smf_qexp_short', procs=8, apply=False):
             B -= 1
         if B < bmax:
             print("  %s: complete only up to n, m <= %d" % (f['label'], B))
+        if j > 0:
+            if N not in transforms:
+                rp = {key: (v[0], v[1], v[2] // N) for key, v in reps[N].items()}
+                transforms[N] = {t: class_transform(t, rp[out[t][0]], N) for t in box(N, bmax) if out[t][0] in rp}
+            for t in box(N, B):
+                U = transforms[N][t]
+                assert U is not None, (f['label'], t)
+                rows.append((code, (t[0], t[1], N * t[2]), t[0] + N * t[2], 0, act(coeff_ints(co[out[t][0]]), U, k, j)))
+            continue
         dim = len(next(iter(co.values())))
         for (n, r, m) in box(N, B):
             key, s = out[(n, r, m)]
@@ -92,7 +114,7 @@ def main(bmax=7, datafile='smf_qexp_short', procs=8, apply=False):
     with open(fname, 'w') as F:
         F.write("hecke_orbit_code|qf|trace|index|coeff\nbigint|integer[]|smallint|smallint|numeric[]\n\n")
         for code, qf, tr, idx, v in rows:
-            F.write("%d|{%d,%d,%d}|%d|%d|{%s}\n" % (code, qf[0], qf[1], qf[2], tr, idx, ",".join(str(int(x)) for x in v)))
+            F.write("%d|{%d,%d,%d}|%d|%d|%s\n" % (code, qf[0], qf[1], qf[2], tr, idx, pg_array(v)))
     print("wrote", fname)
     if not apply:
         print("dry run; pass --apply to reload smf_qexp_short")
@@ -103,8 +125,8 @@ def main(bmax=7, datafile='smf_qexp_short', procs=8, apply=False):
     table.reload(fname, adjust_schema=(table.col_type.get('coeff') != 'numeric[]'))
     if not table.list_indexes():
         table.create_index(['hecke_orbit_code'])
-    want = {(code, tuple(qf)): [int(x) for x in v] for code, qf, tr, idx, v in rows}
-    got = {(r['hecke_orbit_code'], tuple(r['qf'])): [int(x) for x in r['coeff']]
+    want = {(code, tuple(qf)): coeff_ints(v) for code, qf, tr, idx, v in rows}
+    got = {(r['hecke_orbit_code'], tuple(r['qf'])): coeff_ints(r['coeff'])
            for r in table.search({}, ['hecke_orbit_code', 'qf', 'coeff'])}
     bad = [key for key in want if got.get(key) != want[key]] + [key for key in got if key not in want]
     print("smf_qexp_short: read back %d rows, %d mismatches; column types %s; indexes %s"
