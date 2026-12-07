@@ -47,13 +47,24 @@ def flat(v):
     return [int(x) for x in v] if v else None
 
 
+def coeff_ints(c):
+    """A stored coefficient as ints: a list (scalar weight) or a list of lists (j > 0, one row per
+    component of Sym^j)."""
+    return [coeff_ints(x) for x in c] if isinstance(c, list) and c and isinstance(c[0], list) else [int(x) for x in c]
+
+
+def coeff_rows(c):
+    """The coordinate vectors of a coefficient: [c] for a scalar one, its rows for j > 0."""
+    return c if c and isinstance(c[0], list) else [c]
+
+
 def unit_change(old, new):
-    """True if new = old * M on every class for one M with integer entries and det +-1."""
+    """True if new = old * M on every class (every component) for one M with integer entries and det +-1."""
     if set(old) != set(new):
         return False
     ks = sorted(old)
-    A = Matrix(QQ, [old[t] for t in ks])
-    B = Matrix(QQ, [new[t] for t in ks])
+    A = Matrix(QQ, [v for t in ks for v in coeff_rows(old[t])])
+    B = Matrix(QQ, [v for t in ks for v in coeff_rows(new[t])])
     piv = A.pivot_rows()
     M = A.matrix_from_rows(piv).solve_right(B.matrix_from_rows(piv))
     return A * M == B and all(x in ZZ for x in M.list()) and M.det() in (1, -1)
@@ -68,7 +79,7 @@ def main(fname, dry, allow_replace=False):
     R, C, H = db.smf_qexp_reduction, db.smf_qexp_coeffs, db.smf_hecke_nf
     for col in QEXP_COLS:
         assert col in H.search_cols, "smf_hecke_nf has no column %s" % col
-    assert all(abs(x) < NUMERIC_MAX for r in D['coeffs'] for x in r['coeff']), "numeric overflow"
+    assert all(abs(x) < NUMERIC_MAX for r in D['coeffs'] for v in coeff_rows(r['coeff']) for x in v), "numeric overflow"
     codes = sorted({r['hecke_orbit_code'] for r in D['coeffs']})
     in_db = [c for c in codes if C.exists({'hecke_orbit_code': c})]
     hnf = {r['label']: r for r in D['hecke_nf']}
@@ -76,7 +87,7 @@ def main(fname, dry, allow_replace=False):
     same, replace = [], []
     for c in in_db:
         new = {key(r): r['coeff'] for r in D['coeffs'] if r['hecke_orbit_code'] == c}
-        old = {key(r): r['coeff'] for r in C.search({'hecke_orbit_code': c}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])}
+        old = {key(r): coeff_ints(r['coeff']) for r in C.search({'hecke_orbit_code': c}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])}
         assert set(new) == set(old), "orbit %s: other classes" % code_label[c]
         if new == old:
             same.append(c)
@@ -123,7 +134,7 @@ def main(fname, dry, allow_replace=False):
     # read back (the db omits null columns from a row: hence .get)
     for c in replace + fresh:
         new = {key(r): r['coeff'] for r in D['coeffs'] if r['hecke_orbit_code'] == c}
-        got = {key(r): [int(x) for x in r['coeff']] for r in C.search({'hecke_orbit_code': c}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])}
+        got = {key(r): coeff_ints(r['coeff']) for r in C.search({'hecke_orbit_code': c}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])}
         assert new == got, "orbit %s not read back" % code_label[c]
     got = {r['label']: r for r in H.search({'label': {'$in': list(hnf)}}, ['label'] + QEXP_COLS)}
     bad = [l for l, r in hnf.items() if l not in got

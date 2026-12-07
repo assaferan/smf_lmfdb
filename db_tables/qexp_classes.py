@@ -89,3 +89,81 @@ def reduce_signed_fast(abc, N):
     ds = dets[tag]
     sign = 0 if len(ds) == 2 else ds.pop()           # det(u) = 1
     return (ap, bp, cp), tag, sign
+
+
+_AUT_GROUPS = {}
+
+
+def _to_reduced(a, b, c):
+    """(R, M): R = (a', b', c') the reduced form of a x^2 + b x y + c y^2 and M in SL_2(Z) with
+    M^T [[2a, b], [b, 2c]] M = [[2a', b'], [b', 2c']]."""
+    R, M = _gauss(int(a), int(b), int(c))
+    S = MatrixSpace(ZZ, 2, 2)
+    M = S([M[0][0], M[0][1], M[1][0], M[1][1]])
+    G = lambda x, y, z: S([2 * x, y, y, 2 * z])
+    assert M.transpose() * G(a, b, c) * M == G(*R)
+    return R, M
+
+
+def class_transform(abc, rep, N):
+    """U in GL_2(Z) with N | U[0, 1] and U^T T_rep U = T, for indices abc and rep of one class
+    (T = [[a, b/2], [b/2, N c]]); None if there is none.  The group of such U preserves N | T[1, 1],
+    and for a paramodular form of weight det^k Sym^j its Fourier coefficients satisfy
+    a(U^T T U) = det(U)^k Sym^j(U^T) a(T); for j = 0 this is a(T) = det(U)^k a(rep), the sign of
+    reduce_signed_fast.  U = M_rep g M_T^(-1) with M_rep, M_T the reductions to the common reduced
+    form R and g an automorphism of R (checked on every index n + m < 16 of 2.K.N.3.2.a.a,
+    N = 19, 23, 29, 31)."""
+    a, b, c = abc
+    Rt, Mt = _to_reduced(a, b, N * c)
+    Rr, Mr = _to_reduced(rep[0], rep[1], N * rep[2])
+    if Rt != Rr:
+        return None
+    if Rt not in _AUT_GROUPS:
+        # qfauto gives generators; U may be any element of the group (of order 12 at most)
+        x, y, z = Rt
+        S = MatrixSpace(ZZ, 2, 2)
+        gens = [S(v) for v in pari.qfauto(S([2 * x, y, y, 2 * z]))[1]]
+        one = S(1)
+        one.set_immutable()
+        grp = {one}
+        todo = [one]
+        while todo:
+            h = todo.pop()
+            for g in gens:
+                gh = g * h
+                gh.set_immutable()
+                if gh not in grp:
+                    grp.add(gh)
+                    todo.append(gh)
+        _AUT_GROUPS[Rt] = list(grp)
+    Mti = Mt.inverse()
+    for g in _AUT_GROUPS[Rt]:
+        U = Mr * g * Mti
+        if U[0, 1] % N == 0:
+            return U.change_ring(ZZ)
+    return None
+
+
+def act(coeff, U, k, j):
+    """det(U)^k Sym^j(U^T) on a stored coefficient: a(U^T T U) from a(T).
+
+    coeff is the (j + 1) x d array of a vector-valued coefficient: row i holds the Hecke-ring
+    coordinates of the coefficient of x^(j - i) y^i of the polynomial P(x, y) (for j = 2,
+    P = (x, y) M (x, y)^T = M11 x^2 + 2 M12 x y + M22 y^2).  The representation is
+    rho(g) P(x, y) = det(g)^k P((x, y) g), and a(U^T T U) = rho(U^T) a(T), i.e. the substitution
+    (x, y) -> (U00 x + U01 y, U10 x + U11 y).  For j = 0 this is det(U)^k a(T)."""
+    from sage.all import PolynomialRing
+    R = PolynomialRing(ZZ, ['x', 'y'])
+    x, y = R.gens()
+    u00, u01, u10, u11 = [ZZ(c) for c in (U[0, 0], U[0, 1], U[1, 0], U[1, 1])]
+    X, Y = u00 * x + u01 * y, u10 * x + u11 * y
+    s = ZZ(u00 * u11 - u01 * u10) ** k
+    images = [s * X**(j - i) * Y**i for i in range(j + 1)]
+    d = len(coeff[0])
+    out = [[0] * d for _ in range(j + 1)]
+    for i, P in enumerate(images):
+        for (ex, ey), c in P.dict().items():
+            row = out[ey]
+            for t in range(d):
+                row[t] += int(c) * int(coeff[i][t])
+    return out
