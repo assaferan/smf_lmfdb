@@ -783,7 +783,7 @@ def least_norm_ideals(I, O, limit=2**20):
             Q = a / IOK
             if not Q.is_principal(proof=False):
                 continue
-            b0 = Q.gens_reduced(proof=False)[0]
+            b0 = ideal_generator(Q, Q.gens())     # with the compact fallback: gens_reduced can overflow (2.K.145.4.0.a)
             assert K.ideal(b0) == Q
             for u in reps:
                 if not inL(b0 * u):
@@ -1068,14 +1068,16 @@ def ideal_generator(J, els):
             return x
     if not J.is_principal(proof=False):
         return None
-    try:
-        alarm(GENERATOR_TIMEOUT)
-        al = J.gens_reduced(proof=False)[0]
-        cancel_alarm()
-    except (PariError, AlarmInterrupt):    # expanding PARI's generator overflowed the stack or took too long
-        cancel_alarm()
-        al = compact_generator(J)
-        if al is None:
+    # The compact form first: expanding PARI's generator can take hours or overflow the stack
+    # (2.K.71.4.0.a.c, 2.K.145.4.0.a), while compact_generator takes seconds there.
+    al = compact_generator(J)
+    if al is None:
+        try:
+            alarm(GENERATOR_TIMEOUT)
+            al = J.gens_reduced(proof=False)[0]
+            cancel_alarm()
+        except (PariError, AlarmInterrupt):
+            cancel_alarm()
             raise
     assert J.number_field().ideal(al) == J
     return al
@@ -1146,7 +1148,11 @@ def compact_generator(J, prec=3000, nsol=20000):
     Lu = [famat_logs(bnf, U[i], places, R) for i in range(len(U) - 1)]     # the last one is torsion
     t = balance_logs(la, Lu, w, R)
     basis = [K(y) for y in J.basis()]
-    sc = R(2)**60
+    # The balancing leaves t spread over the regulator scale (about 120 at 2.K.145.4.0.a), so the
+    # weights exp(-t_s) span e^120; the scale keeps 60 bits at the smallest weight, or the lattice
+    # rounds to a degenerate one (LLL then returns entries in {-1, 0, 1}).
+    e = 60 + int((max(t) / R(2).log()).ceil())
+    sc = R(2)**e
     def row(y):
         out = []
         for s, ts in zip(places, t):
@@ -1162,7 +1168,7 @@ def compact_generator(J, prec=3000, nsol=20000):
     M = GSO.Mat(A, float_type="mpfr")
     M.update_gso()
     try:
-        for _, co in Enumeration(M, nr_solutions=nsol).enumerate(0, n, float(2 * n) * float(sc)**2, 0):
+        for _, co in Enumeration(M, nr_solutions=nsol).enumerate(0, n, float(2 * n), 2 * e):
             co = [int(round(c)) for c in co]
             cands.append([sum(co[i] * int(T[i, j]) for i in range(n)) for j in range(n)])
     except EnumerationError:
