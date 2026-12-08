@@ -32,6 +32,15 @@ least n + m in the class, then the least (m, r, n); classes sorted by discrimina
 orbit the coefficient at the representative (smf_qexp_coeffs).  Nothing is written to the db.
 
     sage -python -m smf_lmfdb.db_tables.qexp_from_eigenforms OUTPREFIX FILE [FILE ...]
+
+Normalization rule: by the ideal of the coefficients (step 3) when the maximal order of the Hecke
+field is known and PARI computes its class group and units under GRH within QEXP_BNF_BUDGET seconds
+(default 86400); otherwise only the rational scaling, which determines the form up to sign
+(qexp_order_index and qexp_ideal_index NULL).  The class group is computed once per field and kept
+in QEXP_BNF_DIR (with a marker when the budget ran out), so every run decides the same way; it can
+be computed ahead of the runs:
+
+    QEXP_BNF_DIR=DIR sage -python -m smf_lmfdb.db_tables.qexp_from_eigenforms bnf LABEL [LABEL ...]
 """
 import json
 import os
@@ -476,13 +485,12 @@ def eigenforms_from_db(N, k, prec, basis, diag, primes=(2, 3, 5, 7, 11, 13, 17, 
         return ALmem[p]
     P = prime_range(100)
     out = []
-    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.0.a' % (N, k)}, ['label', 'hecke_orbit_code', 'atkin_lehner_eigenvals']):
+    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.0.a' % (N, k)}, ['label', 'hecke_orbit_code', 'atkin_lehner_eigenvals', 'field_disc_factorization']):
         h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']})
         if h is None:
             diag['db_kernel'][f['label']] = 'no smf_hecke_nf row'
             continue
-        x = PolynomialRing(QQ, 'x')([QQ(c) for c in h['field_poly']])
-        Kd = QQ if x.degree() == 1 else NumberField(x, 'a')
+        Kd = hecke_field(h['field_poly'], f.get('field_disc_factorization'))
         B = ring_basis(h, Kd)
         el = (lambda v: QQ(v[0])) if Kd is QQ else (lambda v: Kd(list(vector(QQ, v) * B)))
         rows, dims, ker = [], [], None
@@ -639,15 +647,148 @@ def embedding(K, Kd, lam, lamd):
     raise RuntimeError("no combination of the lambda_p generates the field")
 
 
+BNF_DIR = os.environ.get('QEXP_BNF_DIR')   # where class groups computed once (save_bnf) are read
+FACTOR_TIMEOUT = 600   # seconds for factoring what trial division leaves of a polynomial discriminant
+# The normalization rule: a form is normalized by its ideal (normalize_order, unit_reduce) when the
+# maximal order of its Hecke field is known and PARI computes its class group and units (bnfinit,
+# GRH) within BNF_BUDGET seconds; otherwise by a rational scaling.  The class group is computed once
+# per field (save_bnf, or the first run that needs it) and kept in BNF_DIR, with a marker file when
+# the budget ran out, so that every run decides the same way.
+BNF_BUDGET = int(os.environ.get('QEXP_BNF_BUDGET', 86400))
+
+
+class BnfUnavailable(Exception):
+    """The class group and units of a Hecke field were not computed within BNF_BUDGET."""
+
+
+def hecke_field(poly, disc_fact=None):
+    """The Hecke field Q[x]/(poly), poly the coefficients of smf_newforms.field_poly.
+
+    These polynomials are not reduced (2.K.97.4.0.a.b: 13-digit coefficients, a discriminant of 262
+    digits against 85 for the field), and PARI's nfinit factors the polynomial discriminant: with a
+    composite cofactor of 150 digits that never ends.  Given disc_fact (field_disc_factorization),
+    the maximal order is computed at its primes only (maximize_at_primes), and kept only if its
+    discriminant is the stored one (then it is the maximal order).  Sage's pari_bnf calls bnfinit on
+    the polynomial, not on pari_nf, so it would factor again: the field's pari_bnf is replaced by
+    one built on pari_nf, read from BNF_DIR when saved there (save_bnf).
+
+    Without disc_fact, the maximal order is computed only if what trial division to 10^7 leaves of
+    the polynomial discriminant (nfcertify) factors within FACTOR_TIMEOUT.  Otherwise the field is
+    marked rational_only: normalize then stops at the rational scaling, as the classical modular
+    forms pages, which never need the maximal order (2.K.107.4.0.a.d, the field of 107.6.a.a: a
+    composite cofactor of 186 digits)."""
+    x = PolynomialRing(QQ, 'x')([QQ(c) for c in poly])
+    if x.degree() == 1:
+        return QQ
+    K = None
+    if disc_fact:
+        K = NumberField(x, 'a', maximize_at_primes=[ZZ(p) for p, _ in disc_fact])
+        dK = prod([ZZ(p)**int(e) for p, e in disc_fact], ZZ(1))
+        if ZZ(K.pari_nf()[2]).abs() != dK:
+            K = None
+    if K is None:
+        K = NumberField(x, 'a')
+        primes = _order_primes(K)
+        if primes is None:
+            K = NumberField(x, 'a', maximize_at_primes=list(prime_range(10**4)))   # not used for O_K
+            K._qexp_rational_only = True
+        elif primes:
+            K = NumberField(x, 'a', maximize_at_primes=primes)
+    if not hasattr(K, '_qexp_bnf'):
+        _patch_bnf(K)
+    return K
+
+
+def _order_primes(K):
+    """[] if trial division to 10^7 certifies the maximal order (then K is used as it is); the primes
+    of the polynomial discriminant if the rest factors within FACTOR_TIMEOUT; None otherwise."""
+    f = K.pari_polynomial('y')
+    rest = pari.nfinit([f, 10**7]).nfcertify()
+    if len(rest) == 0:
+        return []
+    primes = [ZZ(q) for q in ZZ(f.poldisc()).prime_divisors(limit=10**7) if q < 10**7]
+    try:
+        alarm(FACTOR_TIMEOUT)
+        for c in rest:
+            primes += [q for q, _ in ZZ(c).factor()]
+        cancel_alarm()
+    except AlarmInterrupt:
+        cancel_alarm()
+        return None
+    return sorted(set(primes))
+
+
+def _bnf_file(K):
+    import hashlib
+    h = hashlib.sha1(str(K.pari_polynomial('y')).encode()).hexdigest()[:20]
+    return os.path.join(BNF_DIR, 'bnf_%d_%s.bin' % (K.degree(), h)) if BNF_DIR else None
+
+
+def _patch_bnf(K):
+    """K.pari_bnf from K.pari_nf() instead of the polynomial: read from BNF_DIR if saved there,
+    otherwise computed within BNF_BUDGET (and saved).  Raises BnfUnavailable if the budget ran out,
+    now or in an earlier run (the marker file)."""
+    orig = type(K).pari_bnf
+
+    def pari_bnf(proof=None, units=True):
+        if not hasattr(K, '_pari_bnf'):
+            K._pari_bnf = _get_bnf(K)
+        return orig(K, proof, units)
+    K.pari_bnf = pari_bnf
+    K._qexp_bnf = True
+
+
+def _get_bnf(K, budget=None):
+    fn = _bnf_file(K)
+    if fn and os.path.exists(fn):
+        bnf = pari('read("%s")' % fn)            # cypari2 has writebin, not readbin
+        assert bnf.nf_get_pol() == K.pari_polynomial('y'), fn
+        return bnf
+    if fn and os.path.exists(fn + '.timeout'):
+        raise BnfUnavailable(open(fn + '.timeout').read().strip())
+    budget = BNF_BUDGET if budget is None else budget
+    nf = K.pari_nf()
+    try:
+        alarm(budget)
+        bnf = nf.bnfinit(1)
+        cancel_alarm()
+    except AlarmInterrupt:
+        cancel_alarm()
+        msg = 'bnfinit (GRH) did not finish within %d s' % budget
+        if fn:
+            with open(fn + '.timeout', 'w') as f:
+                f.write(msg + '\n')
+        raise BnfUnavailable(msg)
+    if fn:
+        pari.writebin(fn, bnf)
+    return bnf
+
+
+def save_bnf(label):
+    """Compute (GRH, within BNF_BUDGET) and save in BNF_DIR the class group and units of the Hecke
+    field of the newform label, ahead of the qexp runs; or the marker that the budget ran out."""
+    assert BNF_DIR, "set QEXP_BNF_DIR"
+    f = db.smf_newforms.lucky({'label': label}, ['hecke_orbit_code', 'field_disc_factorization'])
+    h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']}, ['field_poly'])
+    K = hecke_field(h['field_poly'], f.get('field_disc_factorization'))
+    if getattr(K, '_qexp_rational_only', False):
+        print(label, 'maximal order unknown: rational normalization', flush=True)
+        return
+    try:
+        bnf = _get_bnf(K)
+        print(label, 'class number', bnf.bnf_get_no(), 'saved in', _bnf_file(K), flush=True)
+    except BnfUnavailable as e:
+        print(label, 'rational normalization:', e, flush=True)
+
+
 def match_orbit(N, k, K, lam):
     deg = 1 if K is QQ else K.degree()
     hits = []
-    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.0.a' % (N, k), 'dim': deg}, ['label', 'hecke_orbit_code']):
+    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.0.a' % (N, k), 'dim': deg}, ['label', 'hecke_orbit_code', 'field_disc_factorization']):
         h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']})
         if h is None:
             continue
-        x = PolynomialRing(QQ, 'x')([QQ(c) for c in h['field_poly']])
-        Kd = QQ if x.degree() == 1 else NumberField(x, 'a')
+        Kd = hecke_field(h['field_poly'], f.get('field_disc_factorization'))
         B = ring_basis(h, Kd)
         el = (lambda v: QQ(v[0])) if Kd is QQ else (lambda v: Kd(list(vector(QQ, v) * B)))
         P = prime_range(100)
@@ -1219,18 +1360,28 @@ def normalize(N, k, K, d, prec, name):
         co = {m: [-x for x in v] for m, v in co.items()}
     idx = content_index(list(co.values()), Kd, B)
     order = {'multiplier_index': 1, 'order': None, 'generator_found': True, 'ideal_index': 1, 'ideal': None, 'least_ideals': 1}
-    if idx == 1 and Kd is not QQ:                         # unit content: only a unit of H is free
-        elt = lambda v: Kd(list(vector(QQ, v) * B))
-        hco = lambda y: vector(QQ, list(y)) * Bi
-        coords = lambda a: {m: [ZZ(x) for x in hco(elt(v) / a)] for m, v in co.items()}
-        al = smallest(Kd(1), unit_reduce(Kd(1), [elt(v) for v in co.values()], hco, True), coords)
-        co = coords(al)
-        if next(x for x in co[first] if x) < 0:
-            co = {m: [-x for x in v] for m, v in co.items()}
-    if idx != 1:
-        co, order = normalize_order(co, Kd, B, Bi)       # now in O'-coordinates
-        if next(x for x in co[first] if x) < 0:
-            co = {m: [-x for x in v] for m, v in co.items()}
+    rational = {'multiplier_index': None, 'order': None, 'generator_found': None, 'ideal_index': None,
+                'ideal': None, 'least_ideals': None, 'normalization': 'rational'}
+    if getattr(Kd, '_qexp_rational_only', False):
+        # no maximal order (hecke_field): coprime integer coordinates in H, unique up to sign
+        order = dict(rational, reason='maximal order of the Hecke field unknown')
+    else:
+        try:
+            if idx == 1 and Kd is not QQ:                         # unit content: only a unit of H is free
+                elt = lambda v: Kd(list(vector(QQ, v) * B))
+                hco = lambda y: vector(QQ, list(y)) * Bi
+                coords = lambda a: {m: [ZZ(x) for x in hco(elt(v) / a)] for m, v in co.items()}
+                al = smallest(Kd(1), unit_reduce(Kd(1), [elt(v) for v in co.values()], hco, True), coords)
+                co = coords(al)
+                if next(x for x in co[first] if x) < 0:
+                    co = {m: [-x for x in v] for m, v in co.items()}
+            elif idx != 1:
+                co, order = normalize_order(co, Kd, B, Bi)       # now in O'-coordinates
+                if next(x for x in co[first] if x) < 0:
+                    co = {m: [-x for x in v] for m, v in co.items()}
+        except BnfUnavailable as e:
+            # the class group and units within BNF_BUDGET: no (co is still the rational scaling)
+            order = dict(rational, reason=str(e))
     info = {'file': name, 'label': f['label'], 'level': N, 'weight': k, 'dim': B.nrows(),
             'prec': prec, 'nonzero': len(co), 'lambda_checked_at': {str(p): n for p, n in nchk.items()},
             'content_index': int(idx), 'max_abs': int(max(abs(x) for v in co.values() for x in v))}
@@ -1304,4 +1455,8 @@ def main(prefix, files):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1], sys.argv[2:])
+    if sys.argv[1] == 'bnf':
+        for label in sys.argv[2:]:
+            save_bnf(label)
+    else:
+        main(sys.argv[1], sys.argv[2:])

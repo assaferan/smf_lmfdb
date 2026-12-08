@@ -92,8 +92,9 @@ def spaces(outdir, prefix, replace=False):
         matched = Counter(r['hecke_orbit_code'] for r in ok)
         st = {'level': N, 'weight': k, 'db_newforms': len(forms), 'files': len(rs), 'matched': len(ok),
               'unmatched_files': [[r['file'], r['error'][:200]] for r in rs if not r['ok']],
-              'not_unit_content': [[r['label'], r['info'].get('multiplier_index'), r['info'].get('ideal_index')] for r in ok if r['info']['content_index'] != 1],
-              'not_principal': [[r['label'], r['info'].get('ideal_index'), r['info'].get('least_ideals')] for r in ok if not r['info'].get('generator_found', True)],
+              'not_unit_content': [[r['label'], r['info'].get('multiplier_index'), r['info'].get('ideal_index')] for r in ok if r['info']['content_index'] != 1 and r['info'].get('normalization') != 'rational'],
+              'not_principal': [[r['label'], r['info'].get('ideal_index'), r['info'].get('least_ideals')] for r in ok if r['info'].get('generator_found', True) is False],
+              'rational_only': [r['label'] for r in ok if r['info'].get('normalization') == 'rational'],
               'not_normalized': [r['label'] for r in ok if 'ideal_index' not in r['info']],
               'precs': sorted({r['prec'] for r in ok})}
         missing = [f['label'] for f in forms if f['hecke_orbit_code'] not in matched]
@@ -183,10 +184,11 @@ def spaces(outdir, prefix, replace=False):
                 nums, dens = [[1]], [1]
             else:
                 nums, dens = h['hecke_ring_numerators'], h['hecke_ring_denominators']
-            hecke_nf.append({'label': h['label'], 'qexp_prec': int(r['prec']), 'qexp_order_index': int(i.get('multiplier_index', 1)),
+            opt = lambda x: None if x is None else int(x)        # None: rational normalization only (no maximal order)
+            hecke_nf.append({'label': h['label'], 'qexp_prec': int(r['prec']), 'qexp_order_index': opt(i.get('multiplier_index', 1)),
                              'qexp_order_numerators': [[int(x) for x in v] for v in nums],
                              'qexp_order_denominators': [int(x) for x in dens],
-                             'qexp_ideal_index': int(i['ideal_index']), 'qexp_ideal': i['ideal']})
+                             'qexp_ideal_index': opt(i['ideal_index']), 'qexp_ideal': i['ideal']})
     red_lines = [r for r in red_lines if r['level'] not in bad_levels]
     lvl = {c: N for N, wts in by_level.items() for ok in wts.values() for c in (r['hecke_orbit_code'] for r in ok)}
     coeff_lines = [r for r in coeff_lines if lvl[r['hecke_orbit_code']] not in bad_levels]
