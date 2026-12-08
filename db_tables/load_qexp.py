@@ -17,7 +17,10 @@ load_qexp.sh.
 2. Before any write: PREFIX_backup.json, with the coefficient rows to be replaced and the qexp_*
    columns of every smf_hecke_nf row with coefficients.
 3. smf_hecke_nf: qexp_prec, qexp_order_index, qexp_order_numerators/denominators, qexp_ideal_index
-   and qexp_ideal are written for the orbits of the file only.  Other rows are not touched (an
+   and qexp_ideal are written for the orbits of the file only.  qexp_order_index and qexp_ideal_index
+   are NULL for an orbit normalized only by a rational scaling (coprime integer coordinates in the
+   Hecke ring, unique up to sign): its Hecke field has no known maximal order
+   (qexp_from_eigenforms.hecke_field).  Other rows are not touched (an
    earlier version reset qexp_ideal_index to 1 on every row; see the history of this file).
 4. Read back: the coefficients of every inserted orbit and the qexp_* columns of every row of the
    file.  Any difference raises, so the exit code is nonzero.
@@ -102,7 +105,8 @@ def main(fname, dry, allow_replace=False):
     assert R.count({'level': {'$in': levels}}) == 0, "reduction rows exist at some level"
     print("unchanged:", len(same), " replaced:", sorted(code_label[c] for c in replace),
           " new:", sorted(code_label[c] for c in fresh), " new levels:", levels, flush=True)
-    print("not principal:", [(l, r['qexp_ideal_index']) for l, r in sorted(hnf.items()) if r['qexp_ideal_index'] != 1], flush=True)
+    print("not principal:", [(l, r['qexp_ideal_index']) for l, r in sorted(hnf.items()) if r['qexp_ideal_index'] not in (1, None)], flush=True)
+    print("rational normalization only:", sorted(l for l, r in hnf.items() if r['qexp_ideal_index'] is None), flush=True)
     if dry:
         return
 
@@ -127,8 +131,9 @@ def main(fname, dry, allow_replace=False):
         f.write("label|" + "|".join(QEXP_COLS) + "\n")
         f.write("text|integer|integer|numeric[]|numeric[]|integer|numeric[]\n\n")
         for r in D['hecke_nf']:
-            f.write("%s|%d|%d|%s|%s|%d|%s\n" % (r['label'], r['qexp_prec'], r['qexp_order_index'], arr(r['qexp_order_numerators']),
-                                                 arr(r['qexp_order_denominators']), r['qexp_ideal_index'], arr(r['qexp_ideal']) if r['qexp_ideal'] else r'\N'))
+            nul = lambda x: r'\N' if x is None else str(int(x))
+            f.write("%s|%d|%s|%s|%s|%s|%s\n" % (r['label'], r['qexp_prec'], nul(r['qexp_order_index']), arr(r['qexp_order_numerators']),
+                                                 arr(r['qexp_order_denominators']), nul(r['qexp_ideal_index']), arr(r['qexp_ideal']) if r['qexp_ideal'] else r'\N'))
     H.update_from_file(fn, label_col='label')
 
     # read back (the db omits null columns from a row: hence .get)
