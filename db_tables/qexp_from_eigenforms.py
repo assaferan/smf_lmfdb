@@ -33,8 +33,12 @@ orbit the coefficient at the representative (smf_qexp_coeffs).  Nothing is writt
 
     sage -python -m smf_lmfdb.db_tables.qexp_from_eigenforms OUTPREFIX FILE [FILE ...]
 
-The class group of a Hecke field of large degree and discriminant can take hours (hecke_field);
-it can be computed once and saved, and is then read by every run with the same QEXP_BNF_DIR:
+Normalization rule: by the ideal of the coefficients (step 3) when the maximal order of the Hecke
+field is known and PARI computes its class group and units under GRH within QEXP_BNF_BUDGET seconds
+(default 86400); otherwise only the rational scaling, which determines the form up to sign
+(qexp_order_index and qexp_ideal_index NULL).  The class group is computed once per field and kept
+in QEXP_BNF_DIR (with a marker when the budget ran out), so every run decides the same way; it can
+be computed ahead of the runs:
 
     QEXP_BNF_DIR=DIR sage -python -m smf_lmfdb.db_tables.qexp_from_eigenforms bnf LABEL [LABEL ...]
 """
@@ -645,6 +649,16 @@ def embedding(K, Kd, lam, lamd):
 
 BNF_DIR = os.environ.get('QEXP_BNF_DIR')   # where class groups computed once (save_bnf) are read
 FACTOR_TIMEOUT = 600   # seconds for factoring what trial division leaves of a polynomial discriminant
+# The normalization rule: a form is normalized by its ideal (normalize_order, unit_reduce) when the
+# maximal order of its Hecke field is known and PARI computes its class group and units (bnfinit,
+# GRH) within BNF_BUDGET seconds; otherwise by a rational scaling.  The class group is computed once
+# per field (save_bnf, or the first run that needs it) and kept in BNF_DIR, with a marker file when
+# the budget ran out, so that every run decides the same way.
+BNF_BUDGET = int(os.environ.get('QEXP_BNF_BUDGET', 86400))
+
+
+class BnfUnavailable(Exception):
+    """The class group and units of a Hecke field were not computed within BNF_BUDGET."""
 
 
 def hecke_field(poly, disc_fact=None):
@@ -711,34 +725,60 @@ def _bnf_file(K):
 
 
 def _patch_bnf(K):
-    """K.pari_bnf from K.pari_nf() (or the file saved by save_bnf) instead of the polynomial."""
+    """K.pari_bnf from K.pari_nf() instead of the polynomial: read from BNF_DIR if saved there,
+    otherwise computed within BNF_BUDGET (and saved).  Raises BnfUnavailable if the budget ran out,
+    now or in an earlier run (the marker file)."""
     orig = type(K).pari_bnf
 
     def pari_bnf(proof=None, units=True):
         if not hasattr(K, '_pari_bnf'):
-            fn = _bnf_file(K)
-            if fn and os.path.exists(fn):
-                bnf = pari('read("%s")' % fn)            # cypari2 has writebin, not readbin
-                assert bnf.nf_get_pol() == K.pari_polynomial('y'), fn
-                K._pari_bnf = bnf
-            else:
-                K._pari_bnf = K.pari_nf().bnfinit(1)
+            K._pari_bnf = _get_bnf(K)
         return orig(K, proof, units)
     K.pari_bnf = pari_bnf
     K._qexp_bnf = True
 
 
+def _get_bnf(K, budget=None):
+    fn = _bnf_file(K)
+    if fn and os.path.exists(fn):
+        bnf = pari('read("%s")' % fn)            # cypari2 has writebin, not readbin
+        assert bnf.nf_get_pol() == K.pari_polynomial('y'), fn
+        return bnf
+    if fn and os.path.exists(fn + '.timeout'):
+        raise BnfUnavailable(open(fn + '.timeout').read().strip())
+    budget = BNF_BUDGET if budget is None else budget
+    nf = K.pari_nf()
+    try:
+        alarm(budget)
+        bnf = nf.bnfinit(1)
+        cancel_alarm()
+    except AlarmInterrupt:
+        cancel_alarm()
+        msg = 'bnfinit (GRH) did not finish within %d s' % budget
+        if fn:
+            with open(fn + '.timeout', 'w') as f:
+                f.write(msg + '\n')
+        raise BnfUnavailable(msg)
+    if fn:
+        pari.writebin(fn, bnf)
+    return bnf
+
+
 def save_bnf(label):
-    """Compute (GRH) and save in BNF_DIR the class group and units of the Hecke field of the newform
-    label, for fields where that takes hours: the qexp runs then read it."""
+    """Compute (GRH, within BNF_BUDGET) and save in BNF_DIR the class group and units of the Hecke
+    field of the newform label, ahead of the qexp runs; or the marker that the budget ran out."""
     assert BNF_DIR, "set QEXP_BNF_DIR"
     f = db.smf_newforms.lucky({'label': label}, ['hecke_orbit_code', 'field_disc_factorization'])
     h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']}, ['field_poly'])
     K = hecke_field(h['field_poly'], f.get('field_disc_factorization'))
-    fn = _bnf_file(K)
-    bnf = K.pari_nf().bnfinit(1)
-    pari.writebin(fn, bnf)
-    print(label, 'class number', bnf.bnf_get_no(), 'saved in', fn, flush=True)
+    if getattr(K, '_qexp_rational_only', False):
+        print(label, 'maximal order unknown: rational normalization', flush=True)
+        return
+    try:
+        bnf = _get_bnf(K)
+        print(label, 'class number', bnf.bnf_get_no(), 'saved in', _bnf_file(K), flush=True)
+    except BnfUnavailable as e:
+        print(label, 'rational normalization:', e, flush=True)
 
 
 def match_orbit(N, k, K, lam):
@@ -1320,22 +1360,28 @@ def normalize(N, k, K, d, prec, name):
         co = {m: [-x for x in v] for m, v in co.items()}
     idx = content_index(list(co.values()), Kd, B)
     order = {'multiplier_index': 1, 'order': None, 'generator_found': True, 'ideal_index': 1, 'ideal': None, 'least_ideals': 1}
+    rational = {'multiplier_index': None, 'order': None, 'generator_found': None, 'ideal_index': None,
+                'ideal': None, 'least_ideals': None, 'normalization': 'rational'}
     if getattr(Kd, '_qexp_rational_only', False):
         # no maximal order (hecke_field): coprime integer coordinates in H, unique up to sign
-        order = {'multiplier_index': None, 'order': None, 'generator_found': None, 'ideal_index': None,
-                 'ideal': None, 'least_ideals': None, 'normalization': 'rational'}
-    elif idx == 1 and Kd is not QQ:                         # unit content: only a unit of H is free
-        elt = lambda v: Kd(list(vector(QQ, v) * B))
-        hco = lambda y: vector(QQ, list(y)) * Bi
-        coords = lambda a: {m: [ZZ(x) for x in hco(elt(v) / a)] for m, v in co.items()}
-        al = smallest(Kd(1), unit_reduce(Kd(1), [elt(v) for v in co.values()], hco, True), coords)
-        co = coords(al)
-        if next(x for x in co[first] if x) < 0:
-            co = {m: [-x for x in v] for m, v in co.items()}
-    elif idx != 1:
-        co, order = normalize_order(co, Kd, B, Bi)       # now in O'-coordinates
-        if next(x for x in co[first] if x) < 0:
-            co = {m: [-x for x in v] for m, v in co.items()}
+        order = dict(rational, reason='maximal order of the Hecke field unknown')
+    else:
+        try:
+            if idx == 1 and Kd is not QQ:                         # unit content: only a unit of H is free
+                elt = lambda v: Kd(list(vector(QQ, v) * B))
+                hco = lambda y: vector(QQ, list(y)) * Bi
+                coords = lambda a: {m: [ZZ(x) for x in hco(elt(v) / a)] for m, v in co.items()}
+                al = smallest(Kd(1), unit_reduce(Kd(1), [elt(v) for v in co.values()], hco, True), coords)
+                co = coords(al)
+                if next(x for x in co[first] if x) < 0:
+                    co = {m: [-x for x in v] for m, v in co.items()}
+            elif idx != 1:
+                co, order = normalize_order(co, Kd, B, Bi)       # now in O'-coordinates
+                if next(x for x in co[first] if x) < 0:
+                    co = {m: [-x for x in v] for m, v in co.items()}
+        except BnfUnavailable as e:
+            # the class group and units within BNF_BUDGET: no (co is still the rational scaling)
+            order = dict(rational, reason=str(e))
     info = {'file': name, 'label': f['label'], 'level': N, 'weight': k, 'dim': B.nrows(),
             'prec': prec, 'nonzero': len(co), 'lambda_checked_at': {str(p): n for p, n in nchk.items()},
             'content_index': int(idx), 'max_abs': int(max(abs(x) for v in co.values() for x in v))}
