@@ -1,7 +1,7 @@
 """
-Add the column Nk2 = N(2k+j-3)^2(j+1)^2 (N the level, (k, j) the weight) to smf_newforms and
-smf_newspaces, the analogue of Nk^2 for classical modular forms (the analytic conductor of the
-spin L-function is about Nk2 / (256 pi^4)), used by the search pages
+Add the column Nk2 = N(2k+j-2)^2(j+2)^2 (N the level, (k, j) the weight) to smf_newforms and
+smf_newspaces, the analogue of Nk^2 for classical modular forms (see common_populate.Nk2; the analytic
+conductor of the spin L-function is about Nk2 / (16 (2 pi)^4)), used by the search pages
 (search box and sort order) to bound the size of the forms.  New rows get it from
 common_populate.entry_add_common_columns.
 
@@ -18,7 +18,7 @@ from smf_lmfdb.db_tables.common_populate import Nk2
 from smf_lmfdb.db_tables.fix_sk_traces import write_update_file
 
 TABLES = {'newforms': db.smf_newforms, 'newspaces': db.smf_newspaces}
-DESC = 'N(2k+j-3)^2(j+1)^2, for the level N and the weight (k,j): the analogue of Nk^2 for classical modular forms, proportional to the analytic conductor of the spin L-function up to a bounded factor'
+DESC = 'N(2k+j-2)^2(j+2)^2, for the level N and the weight (k,j): the analogue of Nk^2 for classical modular forms; Nk2/(16(2pi)^4) tracks the analytic conductor of the spin L-function'
 
 
 def rows_of(table):

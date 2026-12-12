@@ -63,11 +63,13 @@ def common_entry_values(k,j,N,F):
     return entry
 
 def Nk2(level, weight):
-    """N(2k+j-3)^2(j+1)^2 for the level N and the weight (k, j), the analogue of Nk^2 for classical
-    forms: the analytic conductor of the spin L-function is about N(2k+j-3)^2(j+1)^2 / (256 pi^4)
-    (its gamma factors are Gamma_C(s + (2k+j-3)/2) Gamma_C(s + (j+1)/2))"""
+    """N(2k+j-2)^2(j+2)^2 for the level N and the weight (k, j), the analogue of Nk^2 for classical
+    forms. The spin L-function has gamma factors Gamma_C(s + mu_1) Gamma_C(s + mu_2) with
+    2 mu_1 = 2k+j-3 (the motivic weight) and 2 mu_2 = j+1; as for classical forms, where Nk^2 uses
+    k = (k - 1) + 1, each 2 mu is shifted by 1, and Nk2 / (16 (2 pi)^4) tracks the analytic
+    conductor N prod exp(2 psi(1 + mu)) / (2 pi)^2 to within about 10%. Weight (3, 0) gives 64 N."""
     k, j = (int(x) for x in weight)
-    return int(level) * (2 * k + j - 3)**2 * (j + 1)**2
+    return int(level) * (2 * k + j - 2)**2 * (j + 2)**2
 
 def entry_add_common_columns(e, ext_data):
     e['char_conductor'] = 1
