@@ -147,13 +147,19 @@ class Sources:
         return list(forms.values())
 
 
+def dec(x):
+    """A decimal string as an exact rational (Sage's QQ does not take a Decimal)."""
+    n, d = Decimal(x.strip()).as_integer_ratio()
+    return QQ(n) / QQ(d)
+
+
 def ball_trace(balls):
     """The trace of an orbit from omf5's real balls '[m +/- r]' at its embeddings: an integer."""
     total, rad = QQ(0), QQ(0)
     for b in balls:
         m, r = b.strip('[]').split('+/-')
-        total += QQ(Decimal(m.strip()))
-        rad += QQ(Decimal(r.strip()))
+        total += dec(m)
+        rad += dec(r)
     t = total.round()
     assert abs(total - t) + rad < QQ(1) / 100, (total, rad)
     return int(t)
