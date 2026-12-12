@@ -6,6 +6,8 @@ not reach the nonlift newforms, or where enumerating them runs out of memory.
 
     sage jacobi_restriction.sage N k M eps [KNOWN_SK KNOWN_NONSK]
 
+eps = 0 runs both signs on the same Jacobi bases (they are most of the time at large N k).
+
 F = sum_{m=1}^M phi_m s^m with phi_m in J^cusp_{k, N m} (weilrep, to q-precision P - m, P = 16).
 The coefficient of q^n r^r s^m is phi_m(n, r), as weilrep's fourier_jacobi() gives it, at our
 index (N n, r, m) (qexp_from_eigenforms: the binary form m x^2 + r x y + N n y^2).  On the region
@@ -32,7 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) if '__file__' in g
 from qexp_classes import reduce_signed_fast
 from sage.all import QQ, ZZ, GF, Matrix, vector, LaurentPolynomialRing, sage_eval
 
-N, k, M, eps = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+N, k, M, EPS = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 P = 16
 t0 = time.time()
 
@@ -67,91 +69,98 @@ def cls(t):
     qf, tag, sign = reduce_signed_fast((m, r, n), N)
     return (qf, tag), sign
 
-# 3. conditions
-rows = []
-def diff(a, b, cb=1):
-    row = dict(a)
-    for j, c in b.items():
-        row[j] = row.get(j, 0) - cb * c
-    row = {j: c for j, c in row.items() if c}
-    if row:
-        rows.append(row)
-byclass = defaultdict(list)
-for t in region:
-    key, sign = cls(t)
-    if sign == 0 and k % 2:
-        rows.append(dict(region[t])) if region[t] else None      # a(t) = 0 in odd weight
-        continue
-    byclass[key].append((t, sign if sign else 1))
-ncls = 0
-for key, mem in byclass.items():
-    (t0_, s0) = mem[0]
-    for t, s in mem[1:]:
-        diff(region[t], region[t0_], (s * s0) ** k)                   # a(t) = s^k a(class) = (s s0)^k a(t0)
-        ncls += 1
-nfr = 0
-for (n, r, m) in region:
-    if n != m and (m, r, n) in region and n < m:
-        diff(region[(n, r, m)], region[(m, r, n)], eps)
-        nfr += 1
-print("conditions: %d class, %d Fricke  (%.0f s)" % (ncls, nfr, time.time() - t0), flush=True)
+def run(eps):
+    # 3. conditions
+    rows = []
+    def diff(a, b, cb=1):
+        row = dict(a)
+        for j, c in b.items():
+            row[j] = row.get(j, 0) - cb * c
+        row = {j: c for j, c in row.items() if c}
+        if row:
+            rows.append(row)
+    byclass = defaultdict(list)
+    for t in region:
+        key, sign = cls(t)
+        if sign == 0 and k % 2:
+            rows.append(dict(region[t])) if region[t] else None      # a(t) = 0 in odd weight
+            continue
+        byclass[key].append((t, sign if sign else 1))
+    ncls = 0
+    for key, mem in byclass.items():
+        (t0_, s0) = mem[0]
+        for t, s in mem[1:]:
+            diff(region[t], region[t0_], (s * s0) ** k)                   # a(t) = s^k a(class) = (s s0)^k a(t0)
+            ncls += 1
+    nfr = 0
+    for (n, r, m) in region:
+        if n != m and (m, r, n) in region and n < m:
+            diff(region[(n, r, m)], region[(m, r, n)], eps)
+            nfr += 1
+    print("conditions: %d class, %d Fricke  (%.0f s)" % (ncls, nfr, time.time() - t0), flush=True)
 
-A = Matrix(QQ, len(rows), nv, sparse=True)
-for i, row in enumerate(rows):
-    for j, c in row.items():
-        A[i, j] = c
-p = 1000003
-rk_p = A.change_ring(GF(p)).rank()
-print("rank mod p %d of %d variables: kernel dim <= %d  (%.0f s)" % (rk_p, nv, nv - rk_p, time.time() - t0), flush=True)
-K = A.right_kernel_matrix()
-print("kernel dim over Q:", K.nrows(), "(%.0f s)" % (time.time() - t0), flush=True)
+    A = Matrix(QQ, len(rows), nv, sparse=True)
+    for i, row in enumerate(rows):
+        for j, c in row.items():
+            A[i, j] = c
+    p = 1000003
+    rk_p = A.change_ring(GF(p)).rank()
+    print("rank mod p %d of %d variables: kernel dim <= %d  (%.0f s)" % (rk_p, nv, nv - rk_p, time.time() - t0), flush=True)
+    K = A.right_kernel_matrix()
+    print("kernel dim over Q:", K.nrows(), "(%.0f s)" % (time.time() - t0), flush=True)
 
-# 4. the known forms must lie in the kernel (their coefficient vectors on the region)
-def coeffs_of_kernel_vector(x):
-    return {t: sum(c * x[j] for j, c in lf.items()) for t, lf in region.items()}
-if len(sys.argv) > 6:
-    L = LaurentPolynomialRing(QQ, 'q,r,s'); loc = dict(zip('qrs', L.gens()))
-    known = []
-    for fn in sys.argv[5:7]:
-        s = open(fn).read().strip()
-        for part in (x.strip() for x in s.split('-' * 80) if x.strip()):
-            src = part.rsplit(' + O(', 1)[0]
-            f = sage_eval(src, locals=loc)
-            known.append({(e[0], e[1], e[2]): QQ(c) for e, c in f.dict().items() if e[0] + e[2] < P})
-    ts = sorted(region)
-    KC = [coeffs_of_kernel_vector(x) for x in K.rows()]
-    KV = Matrix(QQ, [[c[t] for t in ts] for c in KC])
-    KN = Matrix(QQ, [[f.get(t, 0) for t in ts] for f in known])
-    rk_k = KN.rank()
-    rk_both = KV.stack(KN).rank()
-    print("known forms: %d, rank %d; in the kernel's span: %s" % (len(known), rk_k, rk_both == KV.rank()), flush=True)
+    # 4. the known forms must lie in the kernel (their coefficient vectors on the region)
+    def coeffs_of_kernel_vector(x):
+        return {t: sum(c * x[j] for j, c in lf.items()) for t, lf in region.items()}
+    if len(sys.argv) > 6:
+        L = LaurentPolynomialRing(QQ, 'q,r,s'); loc = dict(zip('qrs', L.gens()))
+        known = []
+        for fn in sys.argv[5:7]:
+            s = open(fn).read().strip()
+            for part in (x.strip() for x in s.split('-' * 80) if x.strip()):
+                src = part.rsplit(' + O(', 1)[0]
+                f = sage_eval(src, locals=loc)
+                known.append({(e[0], e[1], e[2]): QQ(c) for e, c in f.dict().items() if e[0] + e[2] < P})
+        ts = sorted(region)
+        KC = [coeffs_of_kernel_vector(x) for x in K.rows()]
+        KV = Matrix(QQ, [[c[t] for t in ts] for c in KC])
+        KN = Matrix(QQ, [[f.get(t, 0) for t in ts] for f in known])
+        rk_k = KN.rank()
+        rk_both = KV.stack(KN).rank()
+        print("known forms: %d, rank %d; in the kernel's span: %s" % (len(known), rk_k, rk_both == KV.rank()), flush=True)
 
-# 5. write the kernel forms on the whole box n + m < P (Fricke symmetry for m > M)
-if M < (P - 1) // 2:
-    print('M < %d: not writing the forms' % ((P - 1) // 2)); sys.exit(0)
-lines = []
-for x in K.rows():
-    c = coeffs_of_kernel_vector(x)
-    terms = defaultdict(dict)
-    for n in range(1, P):
-        for m in range(1, P - n):
-            R = int((4 * N * n * m) ** 0.5) + 1
-            for r in range(-R, R + 1):
-                if 4 * N * n * m - r * r <= 0:
-                    continue
-                if (n, r, m) in c:
-                    v = c[(n, r, m)]
-                elif (m, r, n) in c:
-                    v = eps * c[(m, r, n)]
-                else:
-                    raise ValueError("index (%d, %d, %d) not determined: raise M" % (n, r, m))
-                if v:
-                    terms[(n, m)][r] = v
-    groups = []
-    for (n, m) in sorted(terms, key=lambda t: (t[0] + t[1], t[1])):
-        rp = " + ".join("(%s)*r^%d" % (v, r) for r, v in sorted(terms[(n, m)].items()))
-        groups.append("(%s)*q^%d*s^%d" % (rp, n, m))
-    lines.append(" + ".join(groups) + " + O(q, s)^%d" % P)
-out = "level_%d_weight_%d_jr_%s.txt" % (N, k, "plus" if eps == 1 else "minus")
-open(out, "w").write(("\n" + "-" * 80 + "\n").join(lines))
-print("wrote", out, len(lines), "forms  (%.0f s)" % (time.time() - t0), flush=True)
+    # 5. write the kernel forms on the whole box n + m < P (Fricke symmetry for m > M)
+    if M < (P - 1) // 2:
+        print('M < %d: not writing the forms' % ((P - 1) // 2)); return
+    lines = []
+    for x in K.rows():
+        c = coeffs_of_kernel_vector(x)
+        terms = defaultdict(dict)
+        for n in range(1, P):
+            for m in range(1, P - n):
+                R = int((4 * N * n * m) ** 0.5) + 1
+                for r in range(-R, R + 1):
+                    if 4 * N * n * m - r * r <= 0:
+                        continue
+                    if (n, r, m) in c:
+                        v = c[(n, r, m)]
+                    elif (m, r, n) in c:
+                        v = eps * c[(m, r, n)]
+                    else:
+                        raise ValueError("index (%d, %d, %d) not determined: raise M" % (n, r, m))
+                    if v:
+                        terms[(n, m)][r] = v
+        groups = []
+        for (n, m) in sorted(terms, key=lambda t: (t[0] + t[1], t[1])):
+            rp = " + ".join("(%s)*r^%d" % (v, r) for r, v in sorted(terms[(n, m)].items()))
+            groups.append("(%s)*q^%d*s^%d" % (rp, n, m))
+        lines.append(" + ".join(groups) + " + O(q, s)^%d" % P)
+    out = "level_%d_weight_%d_jr_%s.txt" % (N, k, "plus" if eps == 1 else "minus")
+    open(out, "w").write(("\n" + "-" * 80 + "\n").join(lines))
+    print("wrote", out, len(lines), "forms  (%.0f s)" % (time.time() - t0), flush=True)
+
+
+for eps in ([1, -1] if EPS == 0 else [EPS]):
+    t0 = time.time()
+    print('eps', eps, flush=True)
+    run(eps)

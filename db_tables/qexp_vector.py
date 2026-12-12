@@ -93,15 +93,16 @@ def main(prefix, files, replace=False):
     for (N, (k, j)), os_ in sorted(by_space.items()):
         forms = list(db.smf_newforms.search({'space_label': '2.K.%d.%d.%d.a' % (N, k, j)}, ['label', 'hecke_orbit_code']))
         matched = Counter(o['hecke_orbit_code'] for o in os_)
-        missing = [f['label'] for f in forms if f['hecke_orbit_code'] not in matched]
+        no_nf = [f['label'] for f in forms if not db.smf_hecke_nf.exists({'hecke_orbit_code': f['hecke_orbit_code']})]
+        missing = [f['label'] for f in forms if f['hecke_orbit_code'] not in matched and f['label'] not in no_nf]
         dup = [c for c, n in matched.items() if n > 1]
         precs = sorted({o['info']['prec'] for o in os_})
-        st = {'level': N, 'weight': [k, j], 'db_newforms': len(forms), 'orbits': len(os_), 'missing': missing,
+        st = {'level': N, 'weight': [k, j], 'db_newforms': len(forms), 'orbits': len(os_), 'missing': missing, 'no_hecke_nf': no_nf,
               'duplicates': dup, 'precs': precs,
               'not_unit_content': [[o['label'], o['info'].get('multiplier_index'), o['info'].get('ideal_index')]
                                    for o in os_ if o['info']['content_index'] != 1]}
-        if not forms:
-            st['status'] = 'no db newforms'
+        if len(forms) == len(no_nf):
+            st['status'] = 'no db newforms with smf_hecke_nf'
         elif missing or dup or len(precs) != 1:
             st['status'] = 'incomplete' if missing else 'problem'
         else:
@@ -186,10 +187,10 @@ def main(prefix, files, replace=False):
                     nums, dens = [[1]], [1]
                 else:
                     nums, dens = h['hecke_ring_numerators'], h['hecke_ring_denominators']
-                hecke_nf.append({'label': h['label'], 'qexp_prec': int(prec), 'qexp_order_index': int(i.get('multiplier_index', 1)),
+                hecke_nf.append({'label': h['label'], 'qexp_prec': int(prec), 'qexp_order_index': None if i.get('normalization') == 'rational' else int(i.get('multiplier_index', 1)),
                                  'qexp_order_numerators': [[int(x) for x in v] for v in nums],
                                  'qexp_order_denominators': [int(x) for x in dens],
-                                 'qexp_ideal_index': int(i.get('ideal_index', 1)), 'qexp_ideal': i.get('ideal')})
+                                 'qexp_ideal_index': None if i.get('normalization') == 'rational' else int(i.get('ideal_index', 1)), 'qexp_ideal': i.get('ideal')})
     json.dump({'spaces': status, 'levels': summary}, open(prefix + '_spaces.json', 'w'), indent=1)
     json.dump({'levels': summary, 'reduction': red_lines, 'coeffs': coeff_lines, 'hecke_nf': hecke_nf}, open(prefix + '.json', 'w'))
     print(json.dumps(Counter(s['status'] for s in status)))
@@ -295,6 +296,18 @@ def normalize_vec(d, K, f, h, Kd, B, s):
         co = {m: [-x for x in v] for m, v in co.items()}
     idx = Q.content_index(list(co.values()), Kd, B)
     order = {'multiplier_index': 1, 'order': None, 'generator_found': True, 'ideal_index': 1, 'ideal': None}
+    co_rat = co
+    try:
+        co, order = _normalize_vec_ideal(co, idx, Kd, B, Bi, first, order)
+    except (Q.BnfUnavailable, Q.UnitWalkTooLong) as e:
+        # as qexp_from_eigenforms.normalize: only the rational scaling (unique up to sign)
+        co = co_rat
+        order = {'multiplier_index': None, 'order': None, 'generator_found': None, 'ideal_index': None,
+                 'ideal': None, 'normalization': 'rational', 'reason': str(e)}
+    return co, int(idx), order
+
+
+def _normalize_vec_ideal(co, idx, Kd, B, Bi, first, order):
     if idx == 1 and Kd is not QQ:
         elt = lambda v: Kd(list(vector(QQ, v) * B))
         hco = lambda y: vector(QQ, list(y)) * Bi
@@ -307,7 +320,7 @@ def normalize_vec(d, K, f, h, Kd, B, s):
         co, order = Q.normalize_order(co, Kd, B, Bi)
         if next(x for x in co[first] if x) < 0:
             co = {m: [-x for x in v] for m, v in co.items()}
-    return co, int(idx), order
+    return co, order
 
 
 def eigenforms(N, k, forms):
@@ -331,6 +344,9 @@ def eigenforms(N, k, forms):
             break
     out = []
     for fac, e in cp.factor():
+        if fac.degree() > Q.MAX_RING_DEGREE:      # no smf_hecke_nf row can match
+            out.append((None, {'charpoly factor degree': int(fac.degree()), 'skipped': 'degree > %d' % Q.MAX_RING_DEGREE}, None))
+            continue
         K = QQ if fac.degree() == 1 else NumberField(fac, 'b')
         a = -fac[0] if fac.degree() == 1 else K.gen()
         Ker = (T.change_ring(K) - a).transpose().right_kernel()
@@ -375,7 +391,7 @@ def eigen(outname, files):
                     'lambda': {str(p): str(v) for p, v in lam.items()}, 'usable_indices': used,
                     'nonzero': len(co), 'content_index': idx,
                     'max_abs': int(max(abs(x) for v in co.values() for x in v))}
-            info.update({a: b for a, b in order.items() if a in ('multiplier_index', 'generator_found', 'ideal_index', 'least_ideals')})
+            info.update({a: b for a, b in order.items() if a in ('multiplier_index', 'generator_found', 'ideal_index', 'least_ideals', 'normalization', 'reason')})
             info['prec'] = P
             # for smf_hecke_nf: the basis of O' (None: O' = H) and the ideal J (None: principal), as in qexp_batch
             info['order'] = [[[int(x) for x in v] for v in order['order'][0]], [int(x) for x in order['order'][1]]] if order.get('order') else None

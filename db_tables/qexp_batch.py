@@ -80,6 +80,21 @@ def one_level(outdir, N, k, edir):
     json.dump(diag, open(base + '.json', 'w'))
 
 
+def truncated_prec(N, prec, keys, reps, have):
+    """The p2 < prec such that the db's classes at level N (have: key -> (index, qf_orbit_rep)) are
+    exactly the classes of the box n + m < p2, with the same representatives and the same order;
+    None if there is none.  reps[key] = (N n, r, m)."""
+    if not set(have) <= set(keys):
+        return None
+    nm = lambda key: reps[key][0] // N + reps[key][2]
+    for p2 in range(prec - 1, 1, -1):
+        sub = [key for key in keys if nm(key) < p2]
+        if set(sub) == set(have):
+            ok = all(have[key] == (i, [reps[key][2], reps[key][1], reps[key][0]]) for i, key in enumerate(sub))
+            return p2 if ok else None
+    return None
+
+
 def spaces(outdir, prefix, replace=False):
     res = [json.load(open(fn)) for fn in sorted(glob.glob(os.path.join(outdir, '*.json'))) if not fn.endswith('_space.json')]
     by_space = defaultdict(list)
@@ -97,11 +112,15 @@ def spaces(outdir, prefix, replace=False):
               'rational_only': [r['label'] for r in ok if r['info'].get('normalization') == 'rational'],
               'not_normalized': [r['label'] for r in ok if 'ideal_index' not in r['info']],
               'precs': sorted({r['prec'] for r in ok})}
-        missing = [f['label'] for f in forms if f['hecke_orbit_code'] not in matched]
+        # orbits of degree > 20 have no smf_hecke_nf row and get no coefficients: the space is
+        # complete when every orbit with a row is matched
+        no_nf = [f['label'] for f in forms if not db.smf_hecke_nf.exists({'hecke_orbit_code': f['hecke_orbit_code']})]
+        st['no_hecke_nf'] = no_nf
+        missing = [f['label'] for f in forms if f['hecke_orbit_code'] not in matched and f['label'] not in no_nf]
         dup = [c for c, n in matched.items() if n > 1]
         st['missing'] = missing
-        if not forms:
-            st['status'] = 'no db newforms'
+        if len(forms) == len(no_nf):
+            st['status'] = 'no db newforms with smf_hecke_nf'
         elif missing or dup or st['not_normalized'] or len(st['precs']) != 1:
             st['status'] = 'incomplete' if missing else 'problem'
         else:
@@ -112,7 +131,7 @@ def spaces(outdir, prefix, replace=False):
     by_level = defaultdict(dict)
     for (N, k), ok in complete.items():
         by_level[N][k] = ok
-    red_lines, coeff_lines, summary = [], [], []
+    red_lines, coeff_lines, summary, level_prec = [], [], [], {}
     for N, wts in sorted(by_level.items()):
         precs = {r['prec'] for ok in wts.values() for r in ok}
         if len(precs) != 1:
@@ -145,9 +164,15 @@ def spaces(outdir, prefix, replace=False):
         if have:
             mine = {(tuple(r['qf_legendre']), tuple(r['qf_tag'])): (r['index'], r['qf_orbit_rep']) for r in rows}
             if mine != have:
-                lsum['error'] = 'the db has other classes at this level (%d rows, %d here)' % (len(have), len(mine))
-                summary.append(lsum)
-                continue
+                # the db's classes may be those of a smaller box (an earlier weight loaded at a lower
+                # precision): then truncate to that precision, so that the level keeps one set of classes
+                p2 = truncated_prec(N, prec, keys, reps_ref, have)
+                if p2 is None:
+                    lsum['error'] = 'the db has other classes at this level (%d rows, %d here)' % (len(have), len(mine))
+                    summary.append(lsum)
+                    continue
+                keys = [key for key in keys if key in have]
+                lsum['truncated_to_prec'] = level_prec[N] = p2
             lsum['reduction'] = 'already in the db'
         else:
             red_lines += rows
@@ -185,7 +210,7 @@ def spaces(outdir, prefix, replace=False):
             else:
                 nums, dens = h['hecke_ring_numerators'], h['hecke_ring_denominators']
             opt = lambda x: None if x is None else int(x)        # None: rational normalization only (no maximal order)
-            hecke_nf.append({'label': h['label'], 'qexp_prec': int(r['prec']), 'qexp_order_index': opt(i.get('multiplier_index', 1)),
+            hecke_nf.append({'label': h['label'], 'qexp_prec': int(level_prec.get(N, r['prec'])), 'qexp_order_index': opt(i.get('multiplier_index', 1)),
                              'qexp_order_numerators': [[int(x) for x in v] for v in nums],
                              'qexp_order_denominators': [int(x) for x in dens],
                              'qexp_ideal_index': opt(i['ideal_index']), 'qexp_ideal': i['ideal']})
