@@ -351,24 +351,63 @@ def eigenforms(N, k, forms):
         a = -fac[0] if fac.degree() == 1 else K.gen()
         Ker = (T.change_ring(K) - a).transpose().right_kernel()
         if Ker.dimension() != 1:
-            out.append((None, {'charpoly factor': str(fac), 'eigenspace dim': int(Ker.dimension())}, None))
+            # a rational eigenvalue of multiplicity > 1: split the eigenspace with a T(q) determined on
+            # it alone (q > 11: the images of the few forms of the subspace may be independent on the
+            # indices where T(q) is known, though those of the whole span are not); e.g. 2.K.55.4.2.a.e,
+            # quadratic with rational lambda_2, lambda_3
+            split = _split_eigenspace(N, k, forms, Ker, K) if K is QQ else []
+            if not split:
+                out.append((None, {'charpoly factor': str(fac), 'eigenspace dim': int(Ker.dimension())}, None))
+            for K2, cvec, extra in split:
+                out.append(_eigenform(N, K2, cvec, As, forms, extra))
             continue
-        cvec = Ker.basis()[0]
-        lam = {}
-        for q, Aq in As.items():
-            img = cvec * Aq.change_ring(K)
-            i = next(i for i, x in enumerate(cvec) if x)
-            lq = img[i] / cvec[i]
-            assert img == lq * cvec
-            lam[q] = lq
-        F = {}
-        for t in set().union(*[set(g) for g in forms]):
-            M = sum(cvec[i] * forms[i].get(t, Matrix(QQ, 2, 2)).change_ring(K) for i in range(len(forms)))
-            n, r, m = t
-            for comp, x in enumerate([M[0, 0], 2 * M[0, 1], M[1, 1]]):
-                F[(n, r, N * m, comp)] = x
-        out.append((K, lam, F))
+        out.append(_eigenform(N, K, Ker.basis()[0], As, forms, {}))
     return out, used
+
+
+def _split_eigenspace(N, k, forms, Ker, K, primes=(7, 11, 13, 17, 19, 23)):
+    """[(K2, cvec, {q: lambda_q})]: the eigenvectors (coordinates on forms) of a T(q) determined on the
+    subspace Ker, for the first q prime to N that is determined there and not scalar."""
+    V = Ker.basis_matrix()
+    sub = [{t: sum((V[j, i] * forms[i][t] for i in range(len(forms)) if V[j, i] and t in forms[i]), Matrix(QQ, 2, 2))
+            for t in set().union(*[set(forms[i]) for i in range(len(forms)) if V[j, i]])} for j in range(V.nrows())]
+    for q in primes:
+        if N % q == 0:
+            continue
+        try:
+            Aq, u = hecke_matrix(q, sub, N, k)
+        except AssertionError:
+            continue
+        if Aq == Aq[0, 0] * Aq.parent().identity_matrix():
+            continue
+        res = []
+        for g, e in Aq.charpoly().factor():
+            if e != 1 or g.degree() > Q.MAX_RING_DEGREE:
+                continue
+            K2 = QQ if g.degree() == 1 else NumberField(g, 'c')
+            th = -g[0] if g.degree() == 1 else K2.gen()
+            w = (Aq.change_ring(K2) - th).transpose().right_kernel().basis()[0]
+            res.append((K2, w * V.change_ring(K2), {q: th}))
+        return res
+    return []
+
+
+def _eigenform(N, K, cvec, As, forms, extra):
+    """(K, lambda, F) for the eigenvector cvec (coordinates on forms, over K)."""
+    lam = dict(extra)
+    for q, Aq in As.items():
+        img = cvec * Aq.change_ring(K)
+        i = next(i for i, x in enumerate(cvec) if x)
+        lq = img[i] / cvec[i]
+        assert img == lq * cvec
+        lam[q] = lq
+    F = {}
+    for t in set().union(*[set(g) for g in forms]):
+        M = sum(cvec[i] * forms[i].get(t, Matrix(QQ, 2, 2)).change_ring(K) for i in range(len(forms)))
+        n, r, m = t
+        for comp, x in enumerate([M[0, 0], 2 * M[0, 1], M[1, 1]]):
+            F[(n, r, N * m, comp)] = x
+    return (K, lam, F)
 
 
 def eigen(outname, files):

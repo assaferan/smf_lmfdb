@@ -639,9 +639,13 @@ def embedding(K, Kd, lam, lamd):
     if Kd is QQ or Kd.degree() != K.degree():
         return None
     d = K.degree()
-    for t in range(-3, 4):
-        x = lam[ps[0]] + (t * lam[ps[1]] if len(ps) > 1 else 0)
-        y = lamd[ps[0]] + (t * lamd[ps[1]] if len(ps) > 1 else 0)
+    # combinations lam[p] + t lam[q], the first two primes first (as before); then the other pairs, for
+    # eigenvalues rational at the first two primes (2.K.55.4.2.a.e: lambda_2, lambda_3 rational)
+    combos = [(ps[0], ps[1] if len(ps) > 1 else None, t) for t in range(-3, 4)]
+    combos += [(p, q, t) for p in ps for q in [None] + ps if q != p for t in ([1] if q is None else range(-3, 4))]
+    for p0, q0, t in combos:
+        x = lam[p0] + (t * lam[q0] if q0 is not None else 0)
+        y = lamd[p0] + (t * lamd[q0] if q0 is not None else 0)
         M = Matrix(QQ, [list(x**i) for i in range(d)])
         if M.rank() < d:
             continue
