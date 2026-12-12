@@ -48,6 +48,7 @@ A sweep directory holds out/D.p.dat and a done.txt with lines "D p rc=0 ..." (rc
 At p || N only T_p is used, so the run at such a p may omit -square (T_{p^2} costs about p^4).
 """
 import argparse
+from decimal import Decimal
 import ast
 import json
 import os
@@ -105,6 +106,12 @@ class Sources:
             good = [q for q in PRIMES if D % q]
             for cond, L in data.items():
                 for pos, f in enumerate(L):
+                    if f.get('exact', True) is False:
+                        # omf5 -embeddings: only the traces (see ball_trace)
+                        forms[(cond, pos)] = {'cond': cond, 'pos': pos, 'type': f['aut_rep_type'], 'poly': poly_of(f['field_poly']),
+                                              'K': None, 'good': {q: -int(cp[-2]) for q, cp in zip(good, f['charpoly_p'][:10])},
+                                              'bad': {}, 'balls': True}
+                        continue
                     K = field(f['field_poly'])
                     forms[(cond, pos)] = {'cond': cond, 'pos': pos, 'type': f['aut_rep_type'], 'poly': poly_of(f['field_poly']),
                                           'K': K, 'good': {q: elt(v, K) for q, v in zip(good, f['lambda_p'][:10])}, 'bad': {}}
@@ -125,12 +132,31 @@ class Sources:
                     assert rf['poly'] == poly_of(f['field_poly']), (D, p, key)
                     if not f['lambda_p']:
                         continue           # omf5 prints no eigenvalue for an oldform
+                    if f.get('exact', True) is False:
+                        assert rf.get('balls') and D % p == 0, (D, p, key)
+                        # p || N (case 1): lambda and mu are affine in the printed c, and an orbit of
+                        # degree > 20 keeps only traces, so c is passed as Tr(c)/d: its 'trace' d x is Tr(c)
+                        d = rf['poly'].degree()
+                        rf['bad'][p] = (str(QQ(ball_trace(f['lambda_p'][0])) / d), None)
+                        continue
                     if D % p:
                         rf['good'][p] = elt(f['lambda_p'][0], rf['K'])
                     else:
                         # a run without -square prints no T_{p^2}: enough at p || N (case 1 uses T_p only)
                         rf['bad'][p] = (f['lambda_p'][0], f['lambda_p_square'][0] if f.get('lambda_p_square') else None)
         return list(forms.values())
+
+
+def ball_trace(balls):
+    """The trace of an orbit from omf5's real balls '[m +/- r]' at its embeddings: an integer."""
+    total, rad = QQ(0), QQ(0)
+    for b in balls:
+        m, r = b.strip('[]').split('+/-')
+        total += QQ(Decimal(m.strip()))
+        rad += QQ(Decimal(r.strip()))
+    t = total.round()
+    assert abs(total - t) + rad < QQ(1) / 100, (total, rad)
+    return int(t)
 
 
 def poly_of(s):
