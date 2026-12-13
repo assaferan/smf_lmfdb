@@ -46,18 +46,28 @@ def jacobi_basis(L, w, prec):
     if w != 3 or os.environ.get('VJR_W3') == 'weilrep':
         return [phi.dict() for phi in JacobiForms(L).jacobi_forms_basis(w, prec, try_theta_blocks=False)]   # weilrep's theta-block shortcut (weight <= 3) can return non-modular forms
     J = JacobiForms(L)
-    G7 = [phi.dict() for phi in J.jacobi_forms_basis(7, prec, try_theta_blocks=False)]
-    G9 = [phi.dict() for phi in J.jacobi_forms_basis(9, prec, try_theta_blocks=False)]
-    e4, e6 = _eis(4, prec), _eis(6, prec)
-    cols = [_mul(g, e6, prec) for g in G7] + [{t: -c for t, c in _mul(h, e4, prec).items()} for h in G9]
-    keys = sorted(set().union(*cols)) if cols else []
-    ix = {t: i for i, t in enumerate(keys)}
-    A = Matrix(QQ, len(keys), len(cols), sparse=True)
-    for j, col in enumerate(cols):
-        for t, c in col.items():
-            A[ix[t], j] = c
-    K = A.right_kernel_matrix()
-    inv4 = (PowerSeriesRing(QQ, 'q')(e4).add_bigoh(prec) ** -1).padded_list(prec)
+    d = J.dimension(3)
+    p2 = prec
+    while True:
+        # at low precision the two conditions can leave spurious solutions (index 497, precision 9:
+        # 62 for dimension 52): raise the precision of J_7 and J_9 until the dimension is right
+        G7 = [phi.dict() for phi in J.jacobi_forms_basis(7, p2, try_theta_blocks=False)]
+        G9 = [phi.dict() for phi in J.jacobi_forms_basis(9, p2, try_theta_blocks=False)]
+        e4, e6 = _eis(4, p2), _eis(6, p2)
+        cols = [_mul(g, e6, p2) for g in G7] + [{t: -c for t, c in _mul(h, e4, p2).items()} for h in G9]
+        keys = sorted(set().union(*cols)) if cols else []
+        ix = {t: i for i, t in enumerate(keys)}
+        A = Matrix(QQ, len(keys), len(cols), sparse=True)
+        for jj, col in enumerate(cols):
+            for t, c in col.items():
+                A[ix[t], jj] = c
+        K = A.right_kernel_matrix()
+        if K.nrows() == d:
+            break
+        assert K.nrows() > d, "J_{3,%d}: %d forms from J_7 and J_9 at precision %d, dimension %d" % (L, K.nrows(), p2, d)
+        print("  J_{3,%d}: %d > %d at precision %d, raising it" % (L, K.nrows(), d, p2), flush=True)
+        p2 += 4
+    inv4 = (PowerSeriesRing(QQ, 'q')(e4).add_bigoh(p2) ** -1).padded_list(p2)
     out = []
     for x in K.rows():
         g = {}
@@ -65,9 +75,7 @@ def jacobi_basis(L, w, prec):
             if x[i]:
                 for t, c in gi.items():
                     g[t] = g.get(t, 0) + x[i] * c
-        out.append(_mul({t: c for t, c in g.items() if c}, inv4, prec))
-    d = J.dimension(3)
-    assert len(out) == d, "J_{3,%d}: %d forms from J_7 and J_9 at precision %d, dimension %d" % (L, len(out), prec, d)
+        out.append({t: c for t, c in _mul({t: c for t, c in g.items() if c}, inv4, p2).items() if t[0] < prec})
     return out
 
 bases, var = {}, []
