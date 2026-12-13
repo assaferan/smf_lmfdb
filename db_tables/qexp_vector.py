@@ -336,7 +336,10 @@ def eigenforms(N, k, forms):
             if 'preserve' in str(e):
                 raise
     ps = sorted(As)
-    assert ps, "no usable T(p)"
+    if not ps:
+        # no T(p), p < 12, determined on the whole span (composite levels with many old forms): for
+        # each db orbit, the forms f of the span with T(p) f = lambda_p f wherever T(p) f is determined
+        return eigenforms_from_db(N, k, forms), used
     for c in [0, 1, -1, 2, 3]:
         T = As[ps[0]] + c * As[ps[1]] if len(ps) > 1 and c else As[ps[0]]
         cp = T.charpoly()
@@ -363,6 +366,47 @@ def eigenforms(N, k, forms):
             continue
         out.append(_eigenform(N, K, Ker.basis()[0], As, forms, {}))
     return out, used
+
+
+def eigenforms_from_db(N, k, forms, primes=(2, 3, 5, 7, 11, 13, 17, 19, 23)):
+    """As qexp_from_eigenforms.eigenforms_from_db (good primes only): for each db orbit with an
+    smf_hecke_nf row, the kernel of T(p) - lambda_p on the span (over the Hecke field), on the indices
+    where T(p) of every form is determined; an eigenform if it is a line."""
+    out = []
+    idx = sorted(set().union(*[set(g) for g in forms]))
+    Ps = prime_range(100)
+    images = {}
+    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.%d.a' % (N, k, J)}, ['label', 'hecke_orbit_code']):
+        h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']})
+        if h is None:
+            continue
+        x = PolynomialRing(QQ, 'x')([QQ(c) for c in h['field_poly']])
+        Kd = QQ if x.degree() == 1 else NumberField(x, 'a')
+        B = Q.ring_basis(h, Kd)
+        el = (lambda v: QQ(v[0])) if Kd is QQ else (lambda v: Kd(list(vector(QQ, v) * B)))
+        rows, lam, ker = [], {}, None
+        for p in [p for p in primes if N % p]:
+            if p not in images:
+                good = []
+                for t in idx:
+                    hs = [hecke(p, g, t, N, k) for g in forms]
+                    if all(z is not None for z in hs):
+                        good.append((t, hs))
+                images[p] = good
+            if not images[p]:
+                continue
+            lam[p] = el(h['lambda_p'][Ps.index(p)])
+            for t, hs in images[p]:
+                for comp in range(3):
+                    rows.append([vec(hs[i])[comp] - lam[p] * vec(forms[i].get(t, Matrix(QQ, 2, 2)))[comp] for i in range(len(forms))])
+            ker = Matrix(Kd, rows).right_kernel().basis()
+            if len(ker) <= 1:
+                break
+        if ker is None or len(ker) != 1:
+            print(json.dumps({'db orbit': f['label'], 'db kernel': None if ker is None else len(ker)}), flush=True)
+            continue
+        out.append(_eigenform(N, Kd, ker[0], {}, forms, lam))
+    return out
 
 
 def _split_eigenspace(N, k, forms, Ker, K, primes=(7, 11, 13, 17, 19, 23)):
