@@ -28,7 +28,8 @@ as they are.
 smf_newforms and smf_hecke_nf row, and the old value of every URL changed); then, in one
 transaction (DelayCommit: any error rolls everything back), a mapping table (old code -> new
 code, new label, new hecke_orbit) and one UPDATE ... FROM per table, the URLs by id; then the
-read-back (verify) inside the same transaction; then refresh_stats.  The map is a bijection, so
+read-back (verify) inside the same transaction; then refresh_stats; then the table smf_old_labels
+(old label -> new label) that the site uses to redirect the old URLs.  The map is a bijection, so
 the relabel is undone by applying it backwards from PREFIX_map.json.
 
 --test: the same statements and the same read-back on session-local temporary copies (full
@@ -219,6 +220,30 @@ def copy_tables(orphans):
     return names, expect
 
 
+OLD_LABELS = 'smf_old_labels'
+
+
+def old_label_table(m):
+    """smf_old_labels: old newform label -> new label, so that the site redirects the old URLs.
+    Written after the relabel has committed; if this step fails, rerun it from PREFIX_map.json."""
+    if OLD_LABELS not in db.tablenames:
+        db.create_table(OLD_LABELS, {'text': ['old_label', 'label']}, 'old_label',
+                        table_description='Siegel newform labels before the type was added to them (2026-12), and the labels now',
+                        col_description={'old_label': 'the label 2.K.N.k.j.c.x before the relabel by type',
+                                         'label': 'the label 2.K.N.k.j.T.c.x now'},
+                        sort=['old_label'], force_description=True)
+    T = db[OLD_LABELS]
+    have = {r['old_label']: r['label'] for r in T.search({}, ['old_label', 'label'])}
+    rows = [{'old_label': l, 'label': v[0]} for l, v in m.items() if l not in have]
+    clash = [l for l, v in m.items() if l in have and have[l] != v[0]]
+    assert not clash, 'smf_old_labels disagrees with the map: %s' % clash[:5]
+    if rows:
+        T.insert_many(rows)
+    got = {r['old_label']: r['label'] for r in T.search({}, ['old_label', 'label'])}
+    assert all(got.get(l) == v[0] for l, v in m.items()), 'smf_old_labels not read back'
+    print('%s: %d rows (%d new)' % (OLD_LABELS, len(got), len(rows)), flush=True)
+
+
 def main(prefix, mode):
     m, S, urls, orphans = plan()
     json.dump({l: list(v) for l, v in m.items()}, open(prefix + '_map.json', 'w'))
@@ -261,6 +286,7 @@ def main(prefix, mode):
         print('read back: ok; committing', flush=True)
     for t in (db.smf_newforms, db.smf_hecke_nf):
         t.stats.refresh_stats(total=False)
+    old_label_table(m)
     print('relabelled; backup in %s_backup.json, map in %s_map.json' % (prefix, prefix))
 
 
