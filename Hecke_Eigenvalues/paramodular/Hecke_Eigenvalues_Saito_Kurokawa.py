@@ -106,22 +106,29 @@ def trace_of_squares(f, primes):
             t2[x['p']] = ZZ(s)
     return t2
 
-def SK_orbit_traces(k, f, prime_bound=MAX_P+1, num_coeffs=MAX_P+1, full=False):
+def SK_orbit_traces(k, f, prime_bound=MAX_P+1, num_coeffs=MAX_P+1, full=False, null_bad=True):
     """
     The smf_newforms trace columns of the lift of the classical orbit f: the
     traces of the SK eigenvalues for p < prime_bound, and `traces`, the first
     num_coeffs Dirichlet coefficients ('NULL' at n not prime to the level of f,
     unless full: then all of them, those of zeta(s-k+1) zeta(s-k+2) L(f, s)).
+
+    The eigenvalues are 'NULL' at the p dividing the level of f (unless full or
+    not null_bad): the formulas are those of a good prime.  At p || N the
+    database holds the Roberts-Schmidt eigenvalue lambda = c_L - eps p^(k-3), not
+    the L-coefficient c_L the formula gives, and T(p^2, i) is NULL at p | N;
+    add_bad_primes.py (bad_primes_local.local_from_sk) fills them in.
     """
     primes = prime_range(prime_bound)
     d, tr = f['dim'], f['traces']
+    N = 1 if (full or not null_bad) else f['level']
     t2 = trace_of_squares(f, primes)
     out = {}
     for ht, F in SK_FUNCS.items():
         vals = []
         for p in primes:
             c0, c1, c2 = SK_coefficients(F, k, p)
-            if c2 and p not in t2:
+            if N % p == 0 or (c2 and p not in t2):
                 vals.append('NULL')
             else:
                 vals.append(d*c0 + c1*tr[p-1] + (c2*t2[p] if c2 else 0))
@@ -129,14 +136,15 @@ def SK_orbit_traces(k, f, prime_bound=MAX_P+1, num_coeffs=MAX_P+1, full=False):
     out['traces'] = SK_dirichlet(k, 1 if full else f['level'], tr, num_coeffs)
     return out
 
-def SK_all_forms(k, query, is_cuspidal, prime_bound=MAX_P+1, full=False):
+def SK_all_forms(k, query, is_cuspidal, prime_bound=MAX_P+1, full=False, null_bad=True):
     '''
     Returns a list of dictionaries.
     Each dictionary is a newform orbit, meant to be uploaded to smf_newforms
+    (the eigenvalues 'NULL' at p | N, see SK_orbit_traces)
     '''
     forms = []
     for orbit in db.mf_newforms.search(query, CLASSICAL_FORM_COLS + ['atkin_lehner_eigenvals']):
-        orbit.update(SK_orbit_traces(k, orbit, prime_bound, full=full))
+        orbit.update(SK_orbit_traces(k, orbit, prime_bound, full=full, null_bad=null_bad))
         orbit['related_objects'] = [ 'ModularForm/GL2/Q/holomorphic/' + '/'.join(orbit['label'].split('.'))]
         orbit['is_cuspidal'] = is_cuspidal
         orbit['aut_rep_type'] = 'P'
@@ -166,12 +174,13 @@ def SK_space_traces(k, query, prime_bound=200):
                 L[ht][p] = 'NULL' if 'NULL' in (v, L[ht][p]) else L[ht][p] + v
     return L
 
-def SK_all_evs(k, query, prime_bound=100, full=False):
+def SK_all_evs(k, query, prime_bound=100, full=False, null_bad=True):
     '''
     Returns a list of dictionaries.
     Each dictionary is an entry for the Hecke eigenvalues over a number field db,
     meant to be uploaded to smf_hecke_nf: the SK eigenvalues and Dirichlet
-    coefficients at each embedding, in the Hecke ring basis of the classical form.
+    coefficients at each embedding, in the Hecke ring basis of the classical form
+    ('NULL' at p | N unless full or not null_bad, as in SK_orbit_traces).
     '''
     # 'an' of mf_hecke_nf only goes up to 100
     evs = []
@@ -192,8 +201,9 @@ def SK_all_evs(k, query, prime_bound=100, full=False):
         ap = dict(zip(prime_range(ev['maxp']+1), [elt(c) for c in ev['ap']]))
         an = [elt(c) for c in ev['an']]
         ev['maxp'] = ev['maxp_square'] = maxp
+        N = 1 if (full or not null_bad) else orbit['level']
         for ht, F in SK_FUNCS.items():
-            ev[ht] = [coords(F(k, p, ap[p])) for p in prime_range(maxp+1)]
+            ev[ht] = ['NULL' if N % p == 0 else coords(F(k, p, ap[p])) for p in prime_range(maxp+1)]
         ev['an'] = [x if x == 'NULL' else coords(x) for x in SK_dirichlet(k, 1 if full else orbit['level'], an, maxp+1)]
         # We don't want to accidentally use the same fields for the Saito-Kurokawa lift
         for field_name in ['label', 'hecke_orbit_code', 'ap', 'weight']:

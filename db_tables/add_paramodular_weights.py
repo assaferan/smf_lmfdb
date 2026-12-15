@@ -47,7 +47,7 @@ from smf_lmfdb.Hecke_Eigenvalues.paramodular.Hecke_Eigenvalues_paramodular impor
     al_str_to_num, weight_folder)
 from smf_lmfdb.Hecke_Eigenvalues.paramodular.Hecke_Eigenvalues_Saito_Kurokawa import SK_all_evs
 from smf_lmfdb.Dimension_formulas.paramodular.DimensionFormulas import Saito_Kurokawa_new_lift_dim, cmf_ALdims_index
-from sage.all import divisors, is_squarefree
+from sage.all import divisors, is_squarefree, prime_range
 
 
 def levels_of(k, j):
@@ -168,8 +168,11 @@ def plan_level(k, j, N):
             r = by_label.get(lab)
             assert r is not None, "%s: stored, but not regenerated" % lab
             assert (s['aut_rep_type'], s['dim']) == (r['aut_rep_type'], r['dim']), lab
-            assert all(t is None or same(t, u) for t, u in zip(r['trace_lambda_p'], s['trace_lambda_p'])), \
-                "%s: the stored traces of T(p) are not those of omf5_data" % lab
+            # the good primes only: at p | N the regenerated rows have NULL (G: not in omf5_data;
+            # P: SK_orbit_traces), the stored ones the Roberts-Schmidt values of add_bad_primes.py
+            assert all(t is None or same(t, u) for p, t, u in zip(prime_range(200), r['trace_lambda_p'], s['trace_lambda_p'])
+                       if N % p), \
+                "%s: the stored traces of T(p) at the good primes are not those of omf5_data" % lab
         assert len(stored) == len(rows), "%s: %d stored forms, %d regenerated" % (label, len(stored), len(rows))
         return None, 'already stored, checked'
     new, new_h, updates = rows, hrows, []
