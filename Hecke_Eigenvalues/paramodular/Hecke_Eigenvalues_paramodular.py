@@ -109,7 +109,9 @@ def Hecke_Eigenvalues_Traces_paramodular(k,j,N):
         k = aut_types['P'] + '_' + ht
         ps = prime_range(nth_prime(num_ps[ht]+1))
         for i in range(len(traces[k])):
-            traces[k][i] += traces_P[ht][ps[i]]
+            # 'NULL' at p | N (SK_orbit_traces): the space sum is NULL there, for add_bad_primes.py
+            v = traces_P[ht][ps[i]]
+            traces[k][i] = 'NULL' if 'NULL' in (v, traces[k][i]) else traces[k][i] + v
     
     return traces, new_cusp_G_dim, al_dims_G
 
