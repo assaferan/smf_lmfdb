@@ -83,6 +83,20 @@ def check_orbit(N, k, j, d, co, cls, reps):
     return bad
 
 
+def truncated_prec(prec, keys, reps, have, N):
+    """The p2 < prec such that the db's classes (have: key -> (index, qf_orbit_rep)) are exactly
+    the classes of the box n + m < p2, with the same representatives and order; None if none.
+    reps[key] = (n, r, m), keys in the order of the indices."""
+    if not set(have) <= set(keys):
+        return None
+    for p2 in range(prec - 1, 1, -1):
+        sub = [key for key in keys if reps[key][0] + reps[key][2] < p2]
+        if set(sub) == set(have):
+            ok = all(have[key] == (i, [reps[key][0], reps[key][1], N * reps[key][2]]) for i, key in enumerate(sub))
+            return p2 if ok else None
+    return None
+
+
 def main(prefix, files, replace=False):
     orbits = [o for fn in files for o in json.load(open(fn))]
     by_space = defaultdict(list)
@@ -132,10 +146,16 @@ def main(prefix, files, replace=False):
         if have:
             mine = {(tuple(r['qf_legendre']), tuple(r['qf_tag'])): (r['index'], r['qf_orbit_rep']) for r in rows}
             if mine != have:
-                lsum['error'] = 'the db has other classes at this level (%d rows, %d here)' % (len(have), len(mine))
-                summary.append(lsum)
-                print(json.dumps(lsum), flush=True)
-                continue
+                # as qexp_batch: the db's classes may be those of a smaller box n + m < p2 (an earlier
+                # weight loaded at a lower precision); then keep only those, and record p2 as qexp_prec
+                p2 = truncated_prec(prec, keys, reps, have, N)
+                if p2 is None:
+                    lsum['error'] = 'the db has other classes at this level (%d rows, %d here)' % (len(have), len(mine))
+                    summary.append(lsum)
+                    print(json.dumps(lsum), flush=True)
+                    continue
+                keys = [key for key in keys if key in have]
+                lsum['truncated_to_prec'] = p2
             lsum['reduction'] = 'already in the db'
         else:
             lsum['reduction'] = len(rows)
@@ -187,7 +207,7 @@ def main(prefix, files, replace=False):
                     nums, dens = [[1]], [1]
                 else:
                     nums, dens = h['hecke_ring_numerators'], h['hecke_ring_denominators']
-                hecke_nf.append({'label': h['label'], 'qexp_prec': int(prec), 'qexp_order_index': None if i.get('normalization') == 'rational' else int(i.get('multiplier_index', 1)),
+                hecke_nf.append({'label': h['label'], 'qexp_prec': int(lsum.get('truncated_to_prec', prec)), 'qexp_order_index': None if i.get('normalization') == 'rational' else int(i.get('multiplier_index', 1)),
                                  'qexp_order_numerators': [[int(x) for x in v] for v in nums],
                                  'qexp_order_denominators': [int(x) for x in dens],
                                  'qexp_ideal_index': None if i.get('normalization') == 'rational' else int(i.get('ideal_index', 1)), 'qexp_ideal': i.get('ideal')})
