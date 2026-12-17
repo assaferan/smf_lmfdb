@@ -47,6 +47,17 @@ SK_FUNCS = {'lambda_p' : SK_lambda_p,
             'lambda_p_square_2' : SK_lambda_p_square_2}
 HECKE_TYPES = list(SK_FUNCS)
 
+def sk_funcs(k):
+    '''
+    The SK_FUNCS that apply in weight (k, 0).  In weight k = 2 the formulas for the
+    components T(p^2, i) have the powers p^(k-3) and p^(2k-6), which are not integers;
+    the weight-2 rows leave lambda_p_square_0, _1, _2 NULL, so only lambda_p and
+    lambda_p_square are computed.
+    '''
+    if k == 2:
+        return {ht : SK_FUNCS[ht] for ht in ['lambda_p', 'lambda_p_square']}
+    return SK_FUNCS
+
 CLASSICAL_FORM_COLS = ['label', 'level', 'weight', 'dim', 'nf_label', 'hecke_ring_index', 'field_poly_is_cyclotomic',
                        'field_poly_root_of_unity', 'field_poly_is_real_cyclotomic', 'hecke_ring_index_proved',
                        'hecke_ring_generator_nbound', 'field_disc', 'field_disc_factorization', 'field_poly',
@@ -124,7 +135,7 @@ def SK_orbit_traces(k, f, prime_bound=MAX_P+1, num_coeffs=MAX_P+1, full=False, n
     N = 1 if (full or not null_bad) else f['level']
     t2 = trace_of_squares(f, primes)
     out = {}
-    for ht, F in SK_FUNCS.items():
+    for ht, F in sk_funcs(k).items():
         vals = []
         for p in primes:
             c0, c1, c2 = SK_coefficients(F, k, p)
@@ -166,10 +177,10 @@ def SK_space_traces(k, query, prime_bound=200):
     { ht : { p : trace } }: the sums over the orbits ('NULL' if one of them is).
     """
     primes = prime_range(prime_bound)
-    L = { ht : {p : 0 for p in primes} for ht in HECKE_TYPES }
+    L = { ht : {p : 0 for p in primes} for ht in sk_funcs(k) }
     for f in db.mf_newforms.search(query, ['level', 'weight', 'dim', 'traces', 'hecke_orbit_code']):
         tr = SK_orbit_traces(k, f, prime_bound, num_coeffs=0)
-        for ht in HECKE_TYPES:
+        for ht in sk_funcs(k):
             for p, v in zip(primes, tr['trace_' + ht]):
                 L[ht][p] = 'NULL' if 'NULL' in (v, L[ht][p]) else L[ht][p] + v
     return L
@@ -202,7 +213,7 @@ def SK_all_evs(k, query, prime_bound=100, full=False, null_bad=True):
         an = [elt(c) for c in ev['an']]
         ev['maxp'] = ev['maxp_square'] = maxp
         N = 1 if (full or not null_bad) else orbit['level']
-        for ht, F in SK_FUNCS.items():
+        for ht, F in sk_funcs(k).items():
             ev[ht] = ['NULL' if N % p == 0 else coords(F(k, p, ap[p])) for p in prime_range(maxp+1)]
         ev['an'] = [x if x == 'NULL' else coords(x) for x in SK_dirichlet(k, 1 if full else orbit['level'], an, maxp+1)]
         # We don't want to accidentally use the same fields for the Saito-Kurokawa lift
