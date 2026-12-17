@@ -31,6 +31,62 @@ def make_space_label(e, label=True):
         last_key += '_index'
     return '.'.join([str(x) for x in [e['degree'], e['family'], e['level']] + list(e['weight']) +[e[last_key]]])
 
+# Newform labels carry the automorphic type before the character orbit, as the Eisenstein labels
+# N.k.E.c.x of classical modular forms: 2.K.N.k.j.T.c.x.  Within a type the orbits are ordered by
+# dimension, then lexicographically by the traces of the Dirichlet coefficients (classical
+# newforms: dimension, then the traces of a_n).  2.K.N.k.j.T.c is the newspace of type T, and
+# 2.K.N.k.j.c the whole newspace.
+TYPES = ('G', 'Y', 'P', 'Q', 'F')     # cusp forms: general, Yoshida, Saito-Kurokawa; Eisenstein: Klingen, Siegel
+
+
+def type_index(T):
+    return TYPES.index(T) + 1
+
+
+def make_orbit_code(g, F, N, k, j, i, X, T=None):
+    """64-bit code of the newform orbit X of type T (bits 4-7: 1 + its place in TYPES), or with
+    T = None of the newspace (X = 1).  g < 16."""
+    assert g < 16 and X <= 128
+    return g + ((type_index(T) if T else 0) << 4) + (ord(F) << 8) + (N << 16) + (k << 32) + (j << 40) + ((i - 1) << 48) + ((X - 1) << 56)
+
+
+def type_space_label(space_label, T):
+    """2.K.N.k.j.c -> 2.K.N.k.j.T.c"""
+    parts = space_label.split('.')
+    return '.'.join(parts[:-1] + [T, parts[-1]])
+
+
+def newform_label(space_label, T, X):
+    return type_space_label(space_label, T) + '.' + base_26(X)
+
+
+def type_sort_key(f):
+    """Dimension, then the traces of the Dirichlet coefficients (traces; trace_lambda_p if there are
+    none).  None and 'NULL' entries count as 0."""
+    tr = f.get('traces') or f.get('trace_lambda_p') or []
+    return (int(f['dim']), tuple(0 if x in (None, 'NULL') else int(x) for x in tr))
+
+
+def number_by_type(forms):
+    """forms: newform rows (space_label, aut_rep_type, dim, traces, degree, family, level, weight,
+    char_orbit_index, and their current label).  Returns {current label: (label, hecke_orbit,
+    hecke_orbit_code)} with the orbits of each type numbered by type_sort_key; raises if two orbits
+    of one type have the same key."""
+    groups = {}
+    for f in forms:
+        groups.setdefault((f['space_label'], f['aut_rep_type']), []).append(f)
+    out = {}
+    for (space, T), fs in groups.items():
+        fs = sorted(fs, key=type_sort_key)
+        keys = [type_sort_key(f) for f in fs]
+        assert len(set(keys)) == len(keys), "%s: two orbits of type %s with the same dimension and traces" % (space, T)
+        for X, f in enumerate(fs, 1):
+            w = f['weight']
+            out[f['label']] = (newform_label(space, T, X), X,
+                               make_orbit_code(f['degree'], f['family'], f['level'], w[0], w[1], f['char_orbit_index'], X, T))
+    return out
+
+
 def base_26(index):
     res = index - 1
     letter = chr(ord('a') + (res % 26))

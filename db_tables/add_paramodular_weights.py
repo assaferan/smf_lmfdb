@@ -38,7 +38,7 @@ import os
 import re
 
 from lmfdb import db
-from smf_lmfdb.db_tables.common_populate import common_entry_values, fill_nulls, MAX_RING_DEGREE
+from smf_lmfdb.db_tables.common_populate import common_entry_values, fill_nulls, MAX_RING_DEGREE, number_by_type
 from smf_lmfdb.db_tables.fix_sk_invalid_lifts import jsonable
 from smf_lmfdb.db_tables.add_level2_lifts import nulls
 from smf_lmfdb.db_tables import smf_newforms_populate, smf_hecke_nf_populate
@@ -114,6 +114,12 @@ def level_rows(k, j, N):
         f = rows[i - 1]
         assert r['label'] == f['label'] and r['field_poly'] == f['field_poly'], (N, i)
         hrows.append(r)
+    # the labels by type (common_populate.number_by_type), replacing the numbering in the order above
+    new = number_by_type([dict(f, weight=[k, j]) for f in rows])
+    for f in rows:
+        f['label'], f['hecke_orbit'], f['hecke_orbit_code'] = new[f['label']]
+    for r in hrows:
+        r['label'], _, r['hecke_orbit_code'] = new[r['label']]
     return rows, hrows
 
 

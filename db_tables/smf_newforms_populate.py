@@ -9,8 +9,7 @@ from smf_lmfdb.Hecke_Eigenvalues.paramodular.Hecke_Eigenvalues_paramodular impor
 
 from lmfdb import db
 
-def make_orbit_code(g, F, N, k, j, i, X):
-    return g + (ord(F)<<8) + (N<<16) + (k<<32) + (j<<40) + ((i-1)<<48) + ((X-1)<<56)
+from smf_lmfdb.db_tables.common_populate import make_orbit_code  # noqa: E402,F401  (with T=None: the codes without type)
 
 def entry_add_columns(e, ext_data):
     e = entry_add_common_columns(e, ext_data)
