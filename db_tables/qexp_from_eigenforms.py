@@ -62,6 +62,7 @@ from qexp_classes import P1N_lex_minimize, _gauss, reduce_signed_fast  # noqa: E
 
 CHECK_TAGS = os.environ.get('CHECK_TAGS') == '1'
 
+MAX_RING_DEGREE = 20      # as common_populate: orbits of larger degree have no smf_hecke_nf row, hence no coefficients
 INT_MAX = 2**63 - 1      # coefficients above this do not fit in bigint (reported as 'big')
 GENERATOR_TIMEOUT = 1800   # seconds for expanding PARI's ideal generator (2.K.71.4.0.a.c: > 10 h)
 NUMERIC_MAX = 10**131072  # smf_qexp_coeffs.coeff is numeric[]: at most 131072 digits
@@ -438,7 +439,11 @@ def space_eigenforms(fnames):
     diag['charpoly_T2_squarefree'] = bool(2 in Ms and charpoly(Ms[2]).is_squarefree())
     vecs = []
     diag['refined'] = []
+    diag['skipped_degrees'] = []
     for g, e in fac:
+        if g.degree() > MAX_RING_DEGREE:      # no db orbit can match (no smf_hecke_nf row)
+            diag['skipped_degrees'].append([int(g.degree()), int(e)])
+            continue
         if e == 1:
             vecs += _eigenvector(T, g)
         else:       # T has a repeated eigenvalue here: split the generalized eigenspace with other T(p)
@@ -605,6 +610,8 @@ def _split(W, basis, N, k, prec, primes=(2, 3, 5, 7, 11, 13)):
         fac = charpoly(M).factor()
         found, how = [], [(p, sorted([int(g.degree()), int(e)] for g, e in fac))]
         for g, e in fac:
+            if g.degree() > MAX_RING_DEGREE:
+                continue
             if e == 1:
                 found += [(Kg, u * W.change_ring(Kg)) for Kg, u in _eigenvector(M, g)]
             else:
@@ -632,9 +639,13 @@ def embedding(K, Kd, lam, lamd):
     if Kd is QQ or Kd.degree() != K.degree():
         return None
     d = K.degree()
-    for t in range(-3, 4):
-        x = lam[ps[0]] + (t * lam[ps[1]] if len(ps) > 1 else 0)
-        y = lamd[ps[0]] + (t * lamd[ps[1]] if len(ps) > 1 else 0)
+    # combinations lam[p] + t lam[q], the first two primes first (as before); then the other pairs, for
+    # eigenvalues rational at the first two primes (2.K.55.4.2.a.e: lambda_2, lambda_3 rational)
+    combos = [(ps[0], ps[1] if len(ps) > 1 else None, t) for t in range(-3, 4)]
+    combos += [(p, q, t) for p in ps for q in [None] + ps if q != p for t in ([1] if q is None else range(-3, 4))]
+    for p0, q0, t in combos:
+        x = lam[p0] + (t * lam[q0] if q0 is not None else 0)
+        y = lamd[p0] + (t * lamd[q0] if q0 is not None else 0)
         M = Matrix(QQ, [list(x**i) for i in range(d)])
         if M.rank() < d:
             continue
@@ -655,6 +666,11 @@ FACTOR_TIMEOUT = 600   # seconds for factoring what trial division leaves of a p
 # per field (save_bnf, or the first run that needs it) and kept in BNF_DIR, with a marker file when
 # the budget ran out, so that every run decides the same way.
 BNF_BUDGET = int(os.environ.get('QEXP_BNF_BUDGET', 86400))
+
+
+class UnitWalkTooLong(Exception):
+    """O_K^*/O'^* is too large to walk (unit_search, least_norm_ideals): the normalization falls
+    back to the rational scaling, as when the class group is unavailable."""
 
 
 class BnfUnavailable(Exception):
@@ -1054,7 +1070,8 @@ def unit_coset_reps(K, oco, limit=2**20):
         return tors
     H = L.echelon_form()
     d = [abs(int(H[i, i])) for i in range(H.nrows())]
-    assert prod(d, 1) * len(tors) < limit, "O_K^* / O'^* has %d elements" % (prod(d, 1) * len(tors))
+    if prod(d, 1) * len(tors) >= limit:
+        raise UnitWalkTooLong("O_K^* / O'^* has %d elements" % (prod(d, 1) * len(tors)))
     import itertools
     out = []
     for e in itertools.product(*[range(x) for x in d]):
@@ -1379,8 +1396,9 @@ def normalize(N, k, K, d, prec, name):
                 co, order = normalize_order(co, Kd, B, Bi)       # now in O'-coordinates
                 if next(x for x in co[first] if x) < 0:
                     co = {m: [-x for x in v] for m, v in co.items()}
-        except BnfUnavailable as e:
-            # the class group and units within BNF_BUDGET: no (co is still the rational scaling)
+        except (BnfUnavailable, UnitWalkTooLong) as e:
+            # the class group and units within BNF_BUDGET, or a walk over O_K^*/O'^* of at most 2^20
+            # cosets: no (co is still the rational scaling)
             order = dict(rational, reason=str(e))
     info = {'file': name, 'label': f['label'], 'level': N, 'weight': k, 'dim': B.nrows(),
             'prec': prec, 'nonzero': len(co), 'lambda_checked_at': {str(p): n for p, n in nchk.items()},

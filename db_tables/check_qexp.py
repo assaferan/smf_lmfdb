@@ -43,12 +43,18 @@ def main(fname):
     nred = R.count({'level': {'$in': levels}}) if levels else 0
     print("orbits", len(codes), "coeff mismatches", len(coeff_bad), coeff_bad,
           "| reduction rows at the file's levels", nred, "file", len(D['reduction']))
-    got = {r['label']: r for r in H.search({'label': {'$in': [r['label'] for r in D['hecke_nf']]}}, ['label'] + QEXP_COLS)}
-    hb = [r['label'] for r in D['hecke_nf'] if r['label'] not in got
-          or [got[r['label']].get(k) for k in ('qexp_prec', 'qexp_order_index', 'qexp_ideal_index')] != [r['qexp_prec'], r['qexp_order_index'], r['qexp_ideal_index']]
-          or ints(got[r['label']].get('qexp_order_numerators')) != r['qexp_order_numerators']
-          or flat(got[r['label']].get('qexp_order_denominators')) != r['qexp_order_denominators']
-          or ints(got[r['label']].get('qexp_ideal')) != r['qexp_ideal']]
+    # keyed by hecke_orbit_code (older stage files without it: from the label)
+    for r in D['hecke_nf']:
+        if 'hecke_orbit_code' not in r:
+            r['hecke_orbit_code'] = H.lucky({'label': r['label']}, 'hecke_orbit_code')
+    hcodes = [int(r['hecke_orbit_code']) for r in D['hecke_nf'] if r['hecke_orbit_code'] is not None]
+    got = {int(r['hecke_orbit_code']): r for r in H.search({'hecke_orbit_code': {'$in': hcodes}}, ['hecke_orbit_code'] + QEXP_COLS)}
+    g = lambda r: got.get(int(r['hecke_orbit_code'])) if r['hecke_orbit_code'] is not None else None
+    hb = [label.get(r['hecke_orbit_code'], r.get('label')) for r in D['hecke_nf'] if g(r) is None
+          or [g(r).get(k) for k in ('qexp_prec', 'qexp_order_index', 'qexp_ideal_index')] != [r['qexp_prec'], r['qexp_order_index'], r['qexp_ideal_index']]
+          or ints(g(r).get('qexp_order_numerators')) != r['qexp_order_numerators']
+          or flat(g(r).get('qexp_order_denominators')) != r['qexp_order_denominators']
+          or ints(g(r).get('qexp_ideal')) != r['qexp_ideal']]
     print("hecke_nf rows", len(got), "of", len(D['hecke_nf']), "mismatches", hb)
     print("totals: reduction", R.count(), "coeffs", C.count(), "hecke_nf with qexp_prec", H.count({'qexp_prec': {'$exists': True}}))
     return 1 if coeff_bad or hb or nred != len(D['reduction']) else 0

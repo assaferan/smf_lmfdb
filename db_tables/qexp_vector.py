@@ -83,6 +83,20 @@ def check_orbit(N, k, j, d, co, cls, reps):
     return bad
 
 
+def truncated_prec(prec, keys, reps, have, N):
+    """The p2 < prec such that the db's classes (have: key -> (index, qf_orbit_rep)) are exactly
+    the classes of the box n + m < p2, with the same representatives and order; None if none.
+    reps[key] = (n, r, m), keys in the order of the indices."""
+    if not set(have) <= set(keys):
+        return None
+    for p2 in range(prec - 1, 1, -1):
+        sub = [key for key in keys if reps[key][0] + reps[key][2] < p2]
+        if set(sub) == set(have):
+            ok = all(have[key] == (i, [reps[key][0], reps[key][1], N * reps[key][2]]) for i, key in enumerate(sub))
+            return p2 if ok else None
+    return None
+
+
 def main(prefix, files, replace=False):
     orbits = [o for fn in files for o in json.load(open(fn))]
     by_space = defaultdict(list)
@@ -93,15 +107,16 @@ def main(prefix, files, replace=False):
     for (N, (k, j)), os_ in sorted(by_space.items()):
         forms = list(db.smf_newforms.search({'space_label': '2.K.%d.%d.%d.a' % (N, k, j)}, ['label', 'hecke_orbit_code']))
         matched = Counter(o['hecke_orbit_code'] for o in os_)
-        missing = [f['label'] for f in forms if f['hecke_orbit_code'] not in matched]
+        no_nf = [f['label'] for f in forms if not db.smf_hecke_nf.exists({'hecke_orbit_code': f['hecke_orbit_code']})]
+        missing = [f['label'] for f in forms if f['hecke_orbit_code'] not in matched and f['label'] not in no_nf]
         dup = [c for c, n in matched.items() if n > 1]
         precs = sorted({o['info']['prec'] for o in os_})
-        st = {'level': N, 'weight': [k, j], 'db_newforms': len(forms), 'orbits': len(os_), 'missing': missing,
+        st = {'level': N, 'weight': [k, j], 'db_newforms': len(forms), 'orbits': len(os_), 'missing': missing, 'no_hecke_nf': no_nf,
               'duplicates': dup, 'precs': precs,
               'not_unit_content': [[o['label'], o['info'].get('multiplier_index'), o['info'].get('ideal_index')]
                                    for o in os_ if o['info']['content_index'] != 1]}
-        if not forms:
-            st['status'] = 'no db newforms'
+        if len(forms) == len(no_nf):
+            st['status'] = 'no db newforms with smf_hecke_nf'
         elif missing or dup or len(precs) != 1:
             st['status'] = 'incomplete' if missing else 'problem'
         else:
@@ -131,10 +146,16 @@ def main(prefix, files, replace=False):
         if have:
             mine = {(tuple(r['qf_legendre']), tuple(r['qf_tag'])): (r['index'], r['qf_orbit_rep']) for r in rows}
             if mine != have:
-                lsum['error'] = 'the db has other classes at this level (%d rows, %d here)' % (len(have), len(mine))
-                summary.append(lsum)
-                print(json.dumps(lsum), flush=True)
-                continue
+                # as qexp_batch: the db's classes may be those of a smaller box n + m < p2 (an earlier
+                # weight loaded at a lower precision); then keep only those, and record p2 as qexp_prec
+                p2 = truncated_prec(prec, keys, reps, have, N)
+                if p2 is None:
+                    lsum['error'] = 'the db has other classes at this level (%d rows, %d here)' % (len(have), len(mine))
+                    summary.append(lsum)
+                    print(json.dumps(lsum), flush=True)
+                    continue
+                keys = [key for key in keys if key in have]
+                lsum['truncated_to_prec'] = p2
             lsum['reduction'] = 'already in the db'
         else:
             lsum['reduction'] = len(rows)
@@ -186,10 +207,10 @@ def main(prefix, files, replace=False):
                     nums, dens = [[1]], [1]
                 else:
                     nums, dens = h['hecke_ring_numerators'], h['hecke_ring_denominators']
-                hecke_nf.append({'label': h['label'], 'qexp_prec': int(prec), 'qexp_order_index': int(i.get('multiplier_index', 1)),
+                hecke_nf.append({'label': h['label'], 'qexp_prec': int(lsum.get('truncated_to_prec', prec)), 'qexp_order_index': None if i.get('normalization') == 'rational' else int(i.get('multiplier_index', 1)),
                                  'qexp_order_numerators': [[int(x) for x in v] for v in nums],
                                  'qexp_order_denominators': [int(x) for x in dens],
-                                 'qexp_ideal_index': int(i.get('ideal_index', 1)), 'qexp_ideal': i.get('ideal')})
+                                 'qexp_ideal_index': None if i.get('normalization') == 'rational' else int(i.get('ideal_index', 1)), 'qexp_ideal': i.get('ideal')})
     json.dump({'spaces': status, 'levels': summary}, open(prefix + '_spaces.json', 'w'), indent=1)
     json.dump({'levels': summary, 'reduction': red_lines, 'coeffs': coeff_lines, 'hecke_nf': hecke_nf}, open(prefix + '.json', 'w'))
     print(json.dumps(Counter(s['status'] for s in status)))
@@ -198,7 +219,7 @@ def main(prefix, files, replace=False):
 
 
 # the box of vector_jacobi_restriction.sage, and j (Sym^2 only there)
-P = 16
+P = int(os.environ.get("QEXP_VJR_P", "16"))     # the box n + m < P of vector_jacobi_restriction (VJR_P there)
 J = 2
 
 
@@ -295,6 +316,18 @@ def normalize_vec(d, K, f, h, Kd, B, s):
         co = {m: [-x for x in v] for m, v in co.items()}
     idx = Q.content_index(list(co.values()), Kd, B)
     order = {'multiplier_index': 1, 'order': None, 'generator_found': True, 'ideal_index': 1, 'ideal': None}
+    co_rat = co
+    try:
+        co, order = _normalize_vec_ideal(co, idx, Kd, B, Bi, first, order)
+    except (Q.BnfUnavailable, Q.UnitWalkTooLong) as e:
+        # as qexp_from_eigenforms.normalize: only the rational scaling (unique up to sign)
+        co = co_rat
+        order = {'multiplier_index': None, 'order': None, 'generator_found': None, 'ideal_index': None,
+                 'ideal': None, 'normalization': 'rational', 'reason': str(e)}
+    return co, int(idx), order
+
+
+def _normalize_vec_ideal(co, idx, Kd, B, Bi, first, order):
     if idx == 1 and Kd is not QQ:
         elt = lambda v: Kd(list(vector(QQ, v) * B))
         hco = lambda y: vector(QQ, list(y)) * Bi
@@ -307,7 +340,7 @@ def normalize_vec(d, K, f, h, Kd, B, s):
         co, order = Q.normalize_order(co, Kd, B, Bi)
         if next(x for x in co[first] if x) < 0:
             co = {m: [-x for x in v] for m, v in co.items()}
-    return co, int(idx), order
+    return co, order
 
 
 def eigenforms(N, k, forms):
@@ -323,7 +356,10 @@ def eigenforms(N, k, forms):
             if 'preserve' in str(e):
                 raise
     ps = sorted(As)
-    assert ps, "no usable T(p)"
+    if not ps:
+        # no T(p), p < 12, determined on the whole span (composite levels with many old forms): for
+        # each db orbit, the forms f of the span with T(p) f = lambda_p f wherever T(p) f is determined
+        return eigenforms_from_db(N, k, forms), used
     for c in [0, 1, -1, 2, 3]:
         T = As[ps[0]] + c * As[ps[1]] if len(ps) > 1 and c else As[ps[0]]
         cp = T.charpoly()
@@ -331,28 +367,111 @@ def eigenforms(N, k, forms):
             break
     out = []
     for fac, e in cp.factor():
+        if fac.degree() > Q.MAX_RING_DEGREE:      # no smf_hecke_nf row can match
+            out.append((None, {'charpoly factor degree': int(fac.degree()), 'skipped': 'degree > %d' % Q.MAX_RING_DEGREE}, None))
+            continue
         K = QQ if fac.degree() == 1 else NumberField(fac, 'b')
         a = -fac[0] if fac.degree() == 1 else K.gen()
         Ker = (T.change_ring(K) - a).transpose().right_kernel()
         if Ker.dimension() != 1:
-            out.append((None, {'charpoly factor': str(fac), 'eigenspace dim': int(Ker.dimension())}, None))
+            # a rational eigenvalue of multiplicity > 1: split the eigenspace with a T(q) determined on
+            # it alone (q > 11: the images of the few forms of the subspace may be independent on the
+            # indices where T(q) is known, though those of the whole span are not); e.g. 2.K.55.4.2.a.e,
+            # quadratic with rational lambda_2, lambda_3
+            split = _split_eigenspace(N, k, forms, Ker, K) if K is QQ else []
+            if not split:
+                out.append((None, {'charpoly factor': str(fac), 'eigenspace dim': int(Ker.dimension())}, None))
+            for K2, cvec, extra in split:
+                out.append(_eigenform(N, K2, cvec, As, forms, extra))
             continue
-        cvec = Ker.basis()[0]
-        lam = {}
-        for q, Aq in As.items():
-            img = cvec * Aq.change_ring(K)
-            i = next(i for i, x in enumerate(cvec) if x)
-            lq = img[i] / cvec[i]
-            assert img == lq * cvec
-            lam[q] = lq
-        F = {}
-        for t in set().union(*[set(g) for g in forms]):
-            M = sum(cvec[i] * forms[i].get(t, Matrix(QQ, 2, 2)).change_ring(K) for i in range(len(forms)))
-            n, r, m = t
-            for comp, x in enumerate([M[0, 0], 2 * M[0, 1], M[1, 1]]):
-                F[(n, r, N * m, comp)] = x
-        out.append((K, lam, F))
+        out.append(_eigenform(N, K, Ker.basis()[0], As, forms, {}))
     return out, used
+
+
+def eigenforms_from_db(N, k, forms, primes=(2, 3, 5, 7, 11, 13, 17, 19, 23)):
+    """As qexp_from_eigenforms.eigenforms_from_db (good primes only): for each db orbit with an
+    smf_hecke_nf row, the kernel of T(p) - lambda_p on the span (over the Hecke field), on the indices
+    where T(p) of every form is determined; an eigenform if it is a line."""
+    out = []
+    idx = sorted(set().union(*[set(g) for g in forms]))
+    Ps = prime_range(100)
+    images = {}
+    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.%d.a' % (N, k, J)}, ['label', 'hecke_orbit_code']):
+        h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']})
+        if h is None:
+            continue
+        x = PolynomialRing(QQ, 'x')([QQ(c) for c in h['field_poly']])
+        Kd = QQ if x.degree() == 1 else NumberField(x, 'a')
+        B = Q.ring_basis(h, Kd)
+        el = (lambda v: QQ(v[0])) if Kd is QQ else (lambda v: Kd(list(vector(QQ, v) * B)))
+        rows, lam, ker = [], {}, None
+        for p in [p for p in primes if N % p]:
+            if p not in images:
+                good = []
+                for t in idx:
+                    hs = [hecke(p, g, t, N, k) for g in forms]
+                    if all(z is not None for z in hs):
+                        good.append((t, hs))
+                images[p] = good
+            if not images[p]:
+                continue
+            lam[p] = el(h['lambda_p'][Ps.index(p)])
+            for t, hs in images[p]:
+                for comp in range(3):
+                    rows.append([vec(hs[i])[comp] - lam[p] * vec(forms[i].get(t, Matrix(QQ, 2, 2)))[comp] for i in range(len(forms))])
+            ker = Matrix(Kd, rows).right_kernel().basis()
+            if len(ker) <= 1:
+                break
+        if ker is None or len(ker) != 1:
+            print(json.dumps({'db orbit': f['label'], 'db kernel': None if ker is None else len(ker)}), flush=True)
+            continue
+        out.append(_eigenform(N, Kd, ker[0], {}, forms, lam))
+    return out
+
+
+def _split_eigenspace(N, k, forms, Ker, K, primes=(7, 11, 13, 17, 19, 23)):
+    """[(K2, cvec, {q: lambda_q})]: the eigenvectors (coordinates on forms) of a T(q) determined on the
+    subspace Ker, for the first q prime to N that is determined there and not scalar."""
+    V = Ker.basis_matrix()
+    sub = [{t: sum((V[j, i] * forms[i][t] for i in range(len(forms)) if V[j, i] and t in forms[i]), Matrix(QQ, 2, 2))
+            for t in set().union(*[set(forms[i]) for i in range(len(forms)) if V[j, i]])} for j in range(V.nrows())]
+    for q in primes:
+        if N % q == 0:
+            continue
+        try:
+            Aq, u = hecke_matrix(q, sub, N, k)
+        except AssertionError:
+            continue
+        if Aq == Aq[0, 0] * Aq.parent().identity_matrix():
+            continue
+        res = []
+        for g, e in Aq.charpoly().factor():
+            if e != 1 or g.degree() > Q.MAX_RING_DEGREE:
+                continue
+            K2 = QQ if g.degree() == 1 else NumberField(g, 'c')
+            th = -g[0] if g.degree() == 1 else K2.gen()
+            w = (Aq.change_ring(K2) - th).transpose().right_kernel().basis()[0]
+            res.append((K2, w * V.change_ring(K2), {q: th}))
+        return res
+    return []
+
+
+def _eigenform(N, K, cvec, As, forms, extra):
+    """(K, lambda, F) for the eigenvector cvec (coordinates on forms, over K)."""
+    lam = dict(extra)
+    for q, Aq in As.items():
+        img = cvec * Aq.change_ring(K)
+        i = next(i for i, x in enumerate(cvec) if x)
+        lq = img[i] / cvec[i]
+        assert img == lq * cvec
+        lam[q] = lq
+    F = {}
+    for t in set().union(*[set(g) for g in forms]):
+        M = sum(cvec[i] * forms[i].get(t, Matrix(QQ, 2, 2)).change_ring(K) for i in range(len(forms)))
+        n, r, m = t
+        for comp, x in enumerate([M[0, 0], 2 * M[0, 1], M[1, 1]]):
+            F[(n, r, N * m, comp)] = x
+    return (K, lam, F)
 
 
 def eigen(outname, files):
@@ -375,7 +494,7 @@ def eigen(outname, files):
                     'lambda': {str(p): str(v) for p, v in lam.items()}, 'usable_indices': used,
                     'nonzero': len(co), 'content_index': idx,
                     'max_abs': int(max(abs(x) for v in co.values() for x in v))}
-            info.update({a: b for a, b in order.items() if a in ('multiplier_index', 'generator_found', 'ideal_index', 'least_ideals')})
+            info.update({a: b for a, b in order.items() if a in ('multiplier_index', 'generator_found', 'ideal_index', 'least_ideals', 'normalization', 'reason')})
             info['prec'] = P
             # for smf_hecke_nf: the basis of O' (None: O' = H) and the ideal J (None: principal), as in qexp_batch
             info['order'] = [[[int(x) for x in v] for v in order['order'][0]], [int(x) for x in order['order'][1]]] if order.get('order') else None

@@ -85,8 +85,18 @@ def main(fname, dry, allow_replace=False):
     assert all(abs(x) < NUMERIC_MAX for r in D['coeffs'] for v in coeff_rows(r['coeff']) for x in v), "numeric overflow"
     codes = sorted({r['hecke_orbit_code'] for r in D['coeffs']})
     in_db = [c for c in codes if C.exists({'hecke_orbit_code': c})]
-    hnf = {r['label']: r for r in D['hecke_nf']}
+    # keyed by hecke_orbit_code, not label, so that a stage file survives a relabel once its codes
+    # are mapped; a hecke_nf row without a code (older stage files) takes it from its label
+    for r in D['hecke_nf']:
+        if 'hecke_orbit_code' not in r:
+            r['hecke_orbit_code'] = H.lucky({'label': r['label']}, 'hecke_orbit_code')
+    hnf = {int(r['hecke_orbit_code']): r for r in D['hecke_nf']}
+    assert len(hnf) == len(D['hecke_nf']), "repeated hecke_orbit_code in hecke_nf"
+    assert set(hnf) == set(codes), "the hecke_nf rows and the coefficient rows have different codes"
+    found = {int(r['hecke_orbit_code']) for r in H.search({'hecke_orbit_code': {'$in': codes}}, ['hecke_orbit_code'])}
+    assert found == set(codes), "codes with no smf_hecke_nf row: %s" % sorted(set(codes) - found)
     code_label = {r['hecke_orbit_code']: r['label'] for r in db.smf_newforms.search({'hecke_orbit_code': {'$in': codes}}, ['hecke_orbit_code', 'label'])}
+    code_label = {c: code_label.get(c, str(c)) for c in codes}       # labels only for messages
     same, replace = [], []
     for c in in_db:
         new = {key(r): r['coeff'] for r in D['coeffs'] if r['hecke_orbit_code'] == c}
@@ -94,7 +104,7 @@ def main(fname, dry, allow_replace=False):
         assert set(new) == set(old), "orbit %s: other classes" % code_label[c]
         if new == old:
             same.append(c)
-        elif hnf[code_label[c]]['qexp_order_index'] != 1:
+        elif hnf[c]['qexp_order_index'] != 1:
             replace.append(c)
         else:
             assert allow_replace, "orbit %s: O' = H but the coefficients differ (--replace to replace a unit change)" % code_label[c]
@@ -105,14 +115,14 @@ def main(fname, dry, allow_replace=False):
     assert R.count({'level': {'$in': levels}}) == 0, "reduction rows exist at some level"
     print("unchanged:", len(same), " replaced:", sorted(code_label[c] for c in replace),
           " new:", sorted(code_label[c] for c in fresh), " new levels:", levels, flush=True)
-    print("not principal:", [(l, r['qexp_ideal_index']) for l, r in sorted(hnf.items()) if r['qexp_ideal_index'] not in (1, None)], flush=True)
-    print("rational normalization only:", sorted(l for l, r in hnf.items() if r['qexp_ideal_index'] is None), flush=True)
+    print("not principal:", sorted((code_label[c], r['qexp_ideal_index']) for c, r in hnf.items() if r['qexp_ideal_index'] not in (1, None)), flush=True)
+    print("rational normalization only:", sorted(code_label[c] for c, r in hnf.items() if r['qexp_ideal_index'] is None), flush=True)
     if dry:
         return
 
     # backup
     bk = {'coeffs': list(C.search({'hecke_orbit_code': {'$in': replace}}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])),
-          'hecke_nf': list(H.search({'qexp_prec': {'$exists': True}}, ['label'] + QEXP_COLS))}
+          'hecke_nf': list(H.search({'qexp_prec': {'$exists': True}}, ['label', 'hecke_orbit_code'] + QEXP_COLS))}
     json.dump(bk, open(fname.replace('.json', '_backup.json'), 'w'), default=int)
     print("backup:", len(bk['coeffs']), "coefficient rows,", len(bk['hecke_nf']), "hecke_nf rows", flush=True)
 
@@ -128,25 +138,26 @@ def main(fname, dry, allow_replace=False):
     # smf_hecke_nf: the file's rows only
     fn = fname.replace('.json', '_hecke_nf.txt')
     with open(fn, 'w') as f:
-        f.write("label|" + "|".join(QEXP_COLS) + "\n")
-        f.write("text|integer|integer|numeric[]|numeric[]|integer|numeric[]\n\n")
+        f.write("hecke_orbit_code|" + "|".join(QEXP_COLS) + "\n")
+        f.write("bigint|integer|integer|numeric[]|numeric[]|integer|numeric[]\n\n")
         for r in D['hecke_nf']:
             nul = lambda x: r'\N' if x is None else str(int(x))
-            f.write("%s|%d|%s|%s|%s|%s|%s\n" % (r['label'], r['qexp_prec'], nul(r['qexp_order_index']), arr(r['qexp_order_numerators']),
+            f.write("%d|%d|%s|%s|%s|%s|%s\n" % (int(r['hecke_orbit_code']), r['qexp_prec'], nul(r['qexp_order_index']), arr(r['qexp_order_numerators']),
                                                  arr(r['qexp_order_denominators']), nul(r['qexp_ideal_index']), arr(r['qexp_ideal']) if r['qexp_ideal'] else r'\N'))
-    H.update_from_file(fn, label_col='label')
+    H.update_from_file(fn, label_col='hecke_orbit_code')
 
     # read back (the db omits null columns from a row: hence .get)
     for c in replace + fresh:
         new = {key(r): r['coeff'] for r in D['coeffs'] if r['hecke_orbit_code'] == c}
         got = {key(r): coeff_ints(r['coeff']) for r in C.search({'hecke_orbit_code': c}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])}
         assert new == got, "orbit %s not read back" % code_label[c]
-    got = {r['label']: r for r in H.search({'label': {'$in': list(hnf)}}, ['label'] + QEXP_COLS)}
+    got = {int(r['hecke_orbit_code']): r for r in H.search({'hecke_orbit_code': {'$in': list(hnf)}}, ['hecke_orbit_code'] + QEXP_COLS)}
     bad = [l for l, r in hnf.items() if l not in got
            or [got[l].get(k) for k in ('qexp_prec', 'qexp_order_index', 'qexp_ideal_index')] != [r['qexp_prec'], r['qexp_order_index'], r['qexp_ideal_index']]
            or ints(got[l].get('qexp_order_numerators')) != r['qexp_order_numerators']
            or flat(got[l].get('qexp_order_denominators')) != r['qexp_order_denominators']
            or ints(got[l].get('qexp_ideal')) != r['qexp_ideal']]
+    bad = [code_label[c] for c in bad]
     print("orbits read back:", len(replace + fresh), " hecke_nf rows read back:", len(hnf) - len(bad), "of", len(hnf), bad, flush=True)
     assert not bad, "smf_hecke_nf rows not read back: %s" % bad
 

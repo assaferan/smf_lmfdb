@@ -25,17 +25,65 @@ qexp_vector eigen.  The optional KNOWN.json is a form that must lie in the kerne
 import sys, time, json, os
 SKIP = set(filter(None, os.environ.get('VJR_SKIP', '').split(',')))
 from weilrep import *
-N, k, Mx, eps = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+N, k, Mx, EPS = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 P = 16
 A_, B_ = QQ(k - 1) / (2 * (2 * k - 1)), QQ(1) / (2 * k - 1)
 t0 = time.time()
+def _eis(w, prec):
+    c, s = (240, 3) if w == 4 else (-504, 5)
+    return [QQ(1)] + [QQ(c * sigma(n, s)) for n in range(1, prec)]
+
+def _mul(d, e, prec):
+    out = {}
+    for (n, r), c in d.items():
+        for j in range(prec - n):
+            if e[j]:
+                out[(n + j, r)] = out.get((n + j, r), 0) + c * e[j]
+    return {t: c for t, c in out.items() if c}
+
+def jacobi_basis(L, w, prec):
+    """A basis of J_{w,L} (holomorphic Jacobi forms) as dicts {(n, r): c}, n < prec."""
+    if w != 3 or os.environ.get('VJR_W3') == 'weilrep':
+        return [phi.dict() for phi in JacobiForms(L).jacobi_forms_basis(w, prec, try_theta_blocks=False)]   # weilrep's theta-block shortcut (weight <= 3) can return non-modular forms
+    J = JacobiForms(L)
+    d = J.dimension(3)
+    p2 = prec
+    while True:
+        # at low precision the two conditions can leave spurious solutions (index 497, precision 9:
+        # 62 for dimension 52): raise the precision of J_7 and J_9 until the dimension is right
+        G7 = [phi.dict() for phi in J.jacobi_forms_basis(7, p2, try_theta_blocks=False)]
+        G9 = [phi.dict() for phi in J.jacobi_forms_basis(9, p2, try_theta_blocks=False)]
+        e4, e6 = _eis(4, p2), _eis(6, p2)
+        cols = [_mul(g, e6, p2) for g in G7] + [{t: -c for t, c in _mul(h, e4, p2).items()} for h in G9]
+        keys = sorted(set().union(*cols)) if cols else []
+        ix = {t: i for i, t in enumerate(keys)}
+        A = Matrix(QQ, len(keys), len(cols), sparse=True)
+        for jj, col in enumerate(cols):
+            for t, c in col.items():
+                A[ix[t], jj] = c
+        K = A.right_kernel_matrix()
+        if K.nrows() == d:
+            break
+        assert K.nrows() > d, "J_{3,%d}: %d forms from J_7 and J_9 at precision %d, dimension %d" % (L, K.nrows(), p2, d)
+        print("  J_{3,%d}: %d > %d at precision %d, raising it" % (L, K.nrows(), d, p2), flush=True)
+        p2 += 4
+    inv4 = (PowerSeriesRing(QQ, 'q')(e4).add_bigoh(p2) ** -1).padded_list(p2)
+    out = []
+    for x in K.rows():
+        g = {}
+        for i, gi in enumerate(G7):
+            if x[i]:
+                for t, c in gi.items():
+                    g[t] = g.get(t, 0) + x[i] * c
+        out.append({t: c for t, c in _mul({t: c for t, c in g.items() if c}, inv4, p2).items() if t[0] < prec})
+    return out
+
 bases, var = {}, []
 for m in range(1, Mx + 1):
     L = N * m
     for c in range(3):
-        B = [phi.dict() for phi in JacobiForms(L).jacobi_forms_basis(k + c, P - m, try_theta_blocks=False)]   # weilrep's theta-block shortcut (weight <= 3) can return non-modular forms
-        bases[(m, c)] = B
-        var += [(m, c, i) for i in range(len(B))]
+        bases[(m, c)] = jacobi_basis(L, k + c, P - m)
+        var += [(m, c, i) for i in range(len(bases[(m, c)]))]
     print("m=%d: dims J_{k,k+1,k+2} = %s  (%.0f s)" % (m, [len(bases[(m, c)]) for c in range(3)], time.time() - t0), flush=True)
 col = {v: j for j, v in enumerate(var)}
 
@@ -97,52 +145,63 @@ for t, (x11, x12, x22) in entries.items():
         r12 = add(add(scale(x11, a * b), scale(x12, a * d + b * c)), scale(x22, c * d))
         r22 = add(add(scale(x11, b * b), scale(x12, 2 * b * d)), scale(x22, d * d))
         eq(y11, scale(r11, dU)); eq(y12, scale(r12, dU)); eq(y22, scale(r22, dU))
+base_rows = rows
+def solve(eps):
+  global rows
+  rows = list(base_rows)
+  for t, (x11, x12, x22) in entries.items():
     n, r, m = t
     if 'fricke' not in SKIP and n != m and (m, r, n) in entries and n < m and not ('fricke7' in SKIP and max(n, m) >= Mx):
         y11, y12, y22 = entries[(m, r, n)]
         eq(y11, scale(x22, eps * QQ(1) / N)); eq(y12, scale(x12, eps)); eq(y22, scale(x11, eps * N))
-print("equations", len(rows), "(%.0f s)" % (time.time() - t0), flush=True)
-A = Matrix(QQ, len(rows), len(var), sparse=True)
-for i, row in enumerate(rows):
+  print("eps", eps, "equations", len(rows), "(%.0f s)" % (time.time() - t0), flush=True)
+  A = Matrix(QQ, len(rows), len(var), sparse=True)
+  for i, row in enumerate(rows):
     for j, c in row.items():
         A[i, j] = c
-K = A.right_kernel_matrix()
-print("kernel dim:", K.nrows(), "(%.0f s)" % (time.time() - t0), flush=True)
+  K = A.right_kernel_matrix()
+  print("kernel dim:", K.nrows(), "(%.0f s)" % (time.time() - t0), flush=True)
+  return K
 
-if len(sys.argv) > 5:          # a known form (standard orientation json from vv_bracket*): must lie in the kernel
-    D = json.load(open(sys.argv[5]))
-    known = {(n, r, m): (QQ(a), QQ(b), QQ(c)) for m, n, r, a, b, c in D["rows"]}
-    ts = sorted(t for t in entries if t[0] >= 1 and t[2] <= Mx)
-    def vec_of(x):
-        return [sum(c * x[j] for j, c in e.items()) for t in ts for e in entries[t]]
-    Fp = GF(2147483647)          # rank mod a large prime (exact rank over QQ is too slow at this size)
-    KV = Matrix(Fp, [vec_of(x) for x in K.rows()]) if K.nrows() else Matrix(Fp, 0, 3 * len(ts))
-    kv = vector(Fp, [v for t in ts for v in known.get(t, (0, 0, 0))])
-    print("known form in the kernel's span (mod p):", KV.stack(matrix(kv)).rank() == KV.rank() and kv != 0, "(%.0f s)" % (time.time() - t0), flush=True)
-    if os.environ.get('VJR_CHECK_ONLY'):
-        sys.exit(0)
+def finish(K, eps):
+    if len(sys.argv) > 5:          # a known form (standard orientation json from vv_bracket*): must lie in the kernel
+        D = json.load(open(sys.argv[5]))
+        known = {(n, r, m): (QQ(a), QQ(b), QQ(c)) for m, n, r, a, b, c in D["rows"]}
+        ts = sorted(t for t in entries if t[0] >= 1 and t[2] <= Mx)
+        def vec_of(x):
+            return [sum(c * x[j] for j, c in e.items()) for t in ts for e in entries[t]]
+        Fp = GF(2147483647)          # rank mod a large prime (exact rank over QQ is too slow at this size)
+        KV = Matrix(Fp, [vec_of(x) for x in K.rows()]) if K.nrows() else Matrix(Fp, 0, 3 * len(ts))
+        kv = vector(Fp, [v for t in ts for v in known.get(t, (0, 0, 0))])
+        print("known form in the kernel's span (mod p):", KV.stack(matrix(kv)).rank() == KV.rank() and kv != 0, "(%.0f s)" % (time.time() - t0), flush=True)
+        if os.environ.get('VJR_CHECK_ONLY'):
+            return
 
-# write the kernel forms on the whole box n + m < P (standard orientation), the indices with m > M
-# by the Fricke relation, as json: {"N", "k", "eps", "forms": [{"n,r,m": [x11, x12, x22]}]}
-if Mx >= (P - 1) // 2:
-    forms = []
-    for x in K.rows():
-        val = {t: [sum((c * x[j] for j, c in e.items()), QQ(0)) for e in entries[t]] for t in entries}
-        f = {}
-        for n in range(1, P):
-            for m in range(1, P - n):
-                R = int(sqrt(4.0 * N * n * m)) + 1
-                for r in range(-R, R + 1):
-                    if 4 * N * n * m - r * r <= 0:
-                        continue
-                    if (n, r, m) in val:
-                        v = val[(n, r, m)]
-                    else:
-                        y11, y12, y22 = val[(m, r, n)]          # M(n, r, m) = eps [[x22/N, x12], [x12, N x11]](m, r, n)
-                        v = [eps * y22 / N, eps * y12, eps * N * y11]
-                    if any(v):
-                        f["%d,%d,%d" % (n, r, m)] = [str(a) for a in v]
-        forms.append(f)
-    out = "vjr_%d_%d_%s.json" % (N, k, "plus" if eps == 1 else "minus")
-    json.dump({"N": N, "k": k, "eps": eps, "forms": forms}, open(out, "w"))
-    print("wrote", out, len(forms), "forms", flush=True)
+    # write the kernel forms on the whole box n + m < P (standard orientation), the indices with m > M
+    # by the Fricke relation, as json: {"N", "k", "eps", "forms": [{"n,r,m": [x11, x12, x22]}]}
+    if Mx >= (P - 1) // 2:
+        forms = []
+        for x in K.rows():
+            val = {t: [sum((c * x[j] for j, c in e.items()), QQ(0)) for e in entries[t]] for t in entries}
+            f = {}
+            for n in range(1, P):
+                for m in range(1, P - n):
+                    R = int(sqrt(4.0 * N * n * m)) + 1
+                    for r in range(-R, R + 1):
+                        if 4 * N * n * m - r * r <= 0:
+                            continue
+                        if (n, r, m) in val:
+                            v = val[(n, r, m)]
+                        else:
+                            y11, y12, y22 = val[(m, r, n)]          # M(n, r, m) = eps [[x22/N, x12], [x12, N x11]](m, r, n)
+                            v = [eps * y22 / N, eps * y12, eps * N * y11]
+                        if any(v):
+                            f["%d,%d,%d" % (n, r, m)] = [str(a) for a in v]
+            forms.append(f)
+        out = "vjr_%d_%d_%s.json" % (N, k, "plus" if eps == 1 else "minus")
+        json.dump({"N": N, "k": k, "eps": eps, "forms": forms}, open(out, "w"))
+        print("wrote", out, len(forms), "forms", flush=True)
+
+
+for eps in ([1, -1] if EPS == 0 else [EPS]):
+    finish(solve(int(eps)), int(eps))
