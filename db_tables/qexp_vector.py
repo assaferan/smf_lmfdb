@@ -219,7 +219,7 @@ def main(prefix, files, replace=False):
 
 
 # the box of vector_jacobi_restriction.sage, and j (Sym^2 only there)
-P = 16
+P = int(os.environ.get("QEXP_VJR_P", "16"))     # the box n + m < P of vector_jacobi_restriction (VJR_P there)
 J = 2
 
 
