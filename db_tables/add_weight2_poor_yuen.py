@@ -41,9 +41,12 @@ in NONLIFTS (only at 249, 277, 295, 349, 353, 389, 461, 523, 587).
     non-squarefree levels 8..60; dims_proved True.  The level-1 space exists: it is updated.
 
 Usage (from a directory whose lmfdb config.ini is the read-only one; dry run only):
-    sage -python -m smf_lmfdb.db_tables.add_weight2_poor_yuen [--datafile PREFIX] [N ...]
+    sage -python -m smf_lmfdb.db_tables.add_weight2_poor_yuen [--datafile PREFIX] [--old-labels] [N ...]
 writes PREFIX_newspaces.json (new space rows), PREFIX_space_updates.json (level 1),
-PREFIX_newforms.json, PREFIX_hecke_nf.json and PREFIX_summary.json.  The Hecke traces tables
+PREFIX_newforms.json, PREFIX_hecke_nf.json, PREFIX_label_map.json ({type label: [old label, old
+code, type code]} for every orbit) and PREFIX_summary.json.  --old-labels: the rows carry the labels
+and codes of the scheme before the type labels (old_numbering), for a load ahead of relabel_by_type,
+which then moves them to the type labels of the map.  The Hecke traces tables
 (smf_hecke_traces, smf_hecke_newspace_traces) come after a load, from fill_trace_tables.
 """
 import argparse
@@ -53,7 +56,8 @@ from lmfdb import db
 from sage.all import QQ, ZZ, divisors, factor, is_prime, is_squarefree, prime_divisors, prime_range, PowerSeriesRing, PolynomialRing
 
 from smf_lmfdb.db_tables.common_populate import (common_entry_values, fill_nulls, MAX_RING_DEGREE, number_by_type,
-                                                 make_orbit_code, entry_add_common_columns, make_space_label)
+                                                 make_orbit_code, entry_add_common_columns, make_space_label,
+                                                 type_sort_key, base_26)
 from smf_lmfdb.db_tables.fix_sk_invalid_lifts import jsonable as _jsonable
 
 
@@ -198,7 +202,24 @@ def p_forms(N):
     return forms, evs
 
 
-def level_rows(N, nf_types, hnf_types):
+def old_numbering(rows):
+    """{current label: (label, hecke_orbit, hecke_orbit_code)} in the scheme before the type labels
+    (2.K.N.k.j.c.x, code without type bits): the orbits of the space numbered together by
+    (type_sort_key, aut_rep_type), so the numbering depends only on the rows."""
+    fs = sorted(rows, key=lambda f: (type_sort_key(f), f['aut_rep_type']))
+    keys = [(type_sort_key(f), f['aut_rep_type']) for f in fs]
+    assert len(set(keys)) == len(keys), "%s: two orbits with the same type, dimension and traces" % rows[0]['space_label']
+    out = {}
+    for X, f in enumerate(fs, 1):
+        out[f['label']] = ('%s.%s' % (f['space_label'], base_26(X)), X,
+                           make_orbit_code(f['degree'], f['family'], f['level'], K_WT, J_WT, f['char_orbit_index'], X))
+    return out
+
+
+def level_rows(N, nf_types, hnf_types, old_labels=False, label_map=None):
+    """The smf_newforms and smf_hecke_nf rows of level N, in the type-label scheme (number_by_type), or
+    with old_labels in the scheme before it (old_numbering).  label_map, if given, gets
+    {typed label: [old label, old code, typed code]} for every orbit of the level."""
     entry = common_entry_values(K_WT, J_WT, N, 'K')
     G, Gev = g_forms(N)
     P, Pev = p_forms(N)
@@ -232,6 +253,12 @@ def level_rows(N, nf_types, hnf_types):
         assert r['label'] == f['label'] and [int(c) for c in r['field_poly']] == [int(c) for c in f['field_poly']], (N, i)
         hrows.append(r)
     new = number_by_type([dict(f, weight=[K_WT, J_WT]) for f in rows])
+    old = old_numbering(rows)
+    if label_map is not None:
+        for l in new:
+            label_map[new[l][0]] = [old[l][0], int(old[l][2]), int(new[l][2])]
+    if old_labels:
+        new = old
     for f in rows:
         f['label'], f['hecke_orbit'], f['hecke_orbit_code'] = new[f['label']]
     for r in hrows:
@@ -311,15 +338,19 @@ def prod_minus(al_evs):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--datafile', default='wt2')
+    ap.add_argument('--old-labels', action='store_true',
+                    help='label the orbits as before the type labels (2.K.N.2.0.a.x, codes without type bits), '
+                         'for a load ahead of relabel_by_type, which then gives them their type labels')
     ap.add_argument('levels', nargs='*', type=int)
     a = ap.parse_args()
+    label_map = {}
     levels = a.levels or proven_levels()
     nf_types, hnf_types, ns_types = db.smf_newforms.col_type, db.smf_hecke_nf.col_type, db.smf_newspaces.col_type
     stored_spaces = {r['label']: r for r in db.smf_newspaces.search({'weight': [K_WT, J_WT], 'family': 'K'}, 3)}
     new_spaces, updates, newforms, hecke_nf = [], [], [], []
     per_level = {}
     for N in levels:
-        rows, hrows = level_rows(N, nf_types, hnf_types)
+        rows, hrows = level_rows(N, nf_types, hnf_types, a.old_labels, label_map)
         s = space_row(N, rows, ns_types)
         if s['label'] in stored_spaces:
             st = stored_spaces[s['label']]
@@ -340,12 +371,12 @@ def main():
                         'G': s['cusp_G_dim'], 'num_forms': s['num_forms'], 'hnf': len(hrows), 'eis': s['eis_dim']}
         print(N, per_level[int(N)], flush=True)
     others = sorted(set(stored_spaces) - {s['label'] for s in new_spaces} - {u['label'] for u in updates})
-    summary = {'levels': len(levels), 'new_spaces': len(new_spaces), 'space_updates': len(updates),
+    summary = {'levels': len(levels), 'labels': 'old (before the type labels)' if a.old_labels else 'type', 'new_spaces': len(new_spaces), 'space_updates': len(updates),
                'newforms': len(newforms), 'hecke_nf': len(hecke_nf),
                'newforms_by_type': {T: sum(1 for r in newforms if r['aut_rep_type'] == T) for T in 'GP'},
                'stored_weight2_K_spaces_not_regenerated': others, 'per_level': per_level}
     for name, data in (('newspaces', new_spaces), ('space_updates', updates), ('newforms', newforms),
-                       ('hecke_nf', hecke_nf), ('summary', summary)):
+                       ('hecke_nf', hecke_nf), ('label_map', label_map), ('summary', summary)):
         with open('%s_%s.json' % (a.datafile, name), 'w') as F:
             json.dump(jsonable(data), F)
     print(json.dumps({c: v for c, v in summary.items() if c != 'per_level'}, default=str))
