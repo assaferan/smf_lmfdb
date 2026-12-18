@@ -59,6 +59,7 @@ from lmfdb import db
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fourier_tables import legendre_reduce  # noqa: E402
 from qexp_classes import P1N_lex_minimize, _gauss, reduce_signed_fast  # noqa: E402,F401
+import nfker  # noqa: E402
 
 CHECK_TAGS = os.environ.get('CHECK_TAGS') == '1'
 
@@ -499,20 +500,45 @@ def eigenforms_from_db(N, k, prec, basis, diag, primes=(2, 3, 5, 7, 11, 13, 17, 
         B = ring_basis(h, Kd)
         el = (lambda v: QQ(v[0])) if Kd is QQ else (lambda v: Kd(list(vector(QQ, v) * B)))
         rows, dims, ker = [], [], None
+        # over a Hecke field of degree > 1 the kernel is computed modulo primes and checked
+        # exactly (nfker); over QQ as before
+        blk = None if Kd is QQ else nfker.Blocks(Kd)
+        nb = len(basis)
         for p in good:
             lam = el(h['lambda_p'][P.index(p)])
             eps = dict(f.get('atkin_lehner_eigenvals') or []).get(p) if N % p == 0 else None
             if eps is not None and k % 2 == 0:       # f | AL_p = eps f as well
                 A = ALs(p)
                 if A and A[0]:
-                    rows += [[A[i][m] - eps * basis[i].get(m, 0) for i in range(len(basis))] for m in sorted(A[0])]
+                    if blk is None:
+                        rows += [[A[i][m] - eps * basis[i].get(m, 0) for i in range(nb)] for m in sorted(A[0])]
+                    else:
+                        S = sorted(A[0])
+                        R0 = Matrix(QQ, [[A[i][m] - eps * basis[i].get(m, 0) for i in range(nb)] for m in S])
+                        blk.add(1, 0, R0, Matrix(QQ, len(S), nb))
+                        rows.append(p)
             T = Tp(p, eps)
             if T and T[0]:
                 S = sorted(T[0])
-                rows += [[T[i][m] - lam * basis[i].get(m, 0) for i in range(len(basis))] for m in S]
+                if blk is None:
+                    rows += [[T[i][m] - lam * basis[i].get(m, 0) for i in range(nb)] for m in S]
+                else:
+                    blk.add(1, lam, Matrix(QQ, [[T[i][m] for i in range(nb)] for m in S]),
+                            Matrix(QQ, [[basis[i].get(m, 0) for i in range(nb)] for m in S]))
+                    rows.append(p)
             if not rows:
                 continue
-            ker = Matrix(Kd, rows).right_kernel().basis()
+            if blk is None:
+                ker = Matrix(Kd, rows).right_kernel().basis()
+            else:
+                dm = blk.dim()
+                if dm > 1:
+                    ker = [None] * dm
+                else:
+                    info = {}
+                    v = blk.line(log=info) if dm == 1 else None
+                    ker = [] if v is None else [vector(Kd, v)]
+                    diag.setdefault('modular_kernel', {})[f['label']] = info
             dims.append([p, len(ker)])
             if len(ker) <= 1:
                 break
