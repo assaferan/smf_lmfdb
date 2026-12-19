@@ -80,6 +80,7 @@ import json
 import os
 import random
 import re
+import time
 from collections import Counter, defaultdict
 
 PRIMES = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97]
@@ -949,12 +950,15 @@ def fix_error_bounds(balls, datafile=None, apply=False, expect_host=None):
         print("   PROBLEM", u)
     for i in list(new)[:5]:
         print("   %s: %r -> %r" % new[i])
-    with open(base + '_backup.txt', 'w') as F:          # the old values: id|label|error_bound
+    # the old values (id|label|error_bound), never overwritten: a later run, e.g. a dry run after
+    # --apply, would otherwise replace the only undo record of the in-place update
+    backup = base + time.strftime('_backup_%Y%m%d_%H%M%S.txt')
+    with open(backup, 'x') as F:
         F.write('id|label|error_bound\nbigint|text|double precision\n\n')
         for rows in stored.values():
             for r in sorted(rows, key=lambda r: r['id']):
                 F.write('%d|%s|%s\n' % (r['id'], r['label'], '\\N' if r['error_bound'] is None else repr(r['error_bound'])))
-    print("wrote %s_backup.txt (id, label, old error_bound of %d rows)" % (base, nrows))
+    print("wrote %s (id, label, old error_bound of %d rows)" % (backup, nrows))
     with open(base + '_update.txt', 'w') as F:
         F.write('id|error_bound\nbigint|double precision\n\n')
         for i in sorted(new):
@@ -990,7 +994,7 @@ def fix_error_bounds(balls, datafile=None, apply=False, expect_host=None):
     for c, ok in checks.items():
         print("   %s %s" % ('OK  ' if ok else 'FAIL', c))
     if not all(checks.values()):
-        raise AppendError("read-back failed: %d rows differ; backup %s_backup.txt" % (len(bad), base))
+        raise AppendError("read-back failed: %d rows differ; backup %s" % (len(bad), backup))
     desc = generate_column_desc()
     for c in ['error_bound', 'embedding_root_real', 'embedding_root_imag']:
         db[TABLE].column_description(c, desc[c])
