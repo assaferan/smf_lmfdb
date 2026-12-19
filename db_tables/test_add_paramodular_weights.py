@@ -4,8 +4,8 @@ no database query.  From the lmfdb root (lmfdb must import; any config):
 
     sage -python -m smf_lmfdb.db_tables.test_add_paramodular_weights
 """
-from smf_lmfdb.db_tables.add_paramodular_weights import (completion_numbering, label_scheme, match_stored,
-                                                         merge_space_lists, relabel)
+from smf_lmfdb.db_tables.add_paramodular_weights import (completion_numbering, label_scheme, level_label_map,
+                                                         match_stored, merge_space_lists, relabel)
 from smf_lmfdb.db_tables.common_populate import make_orbit_code, number_by_type, old_numbering
 
 K, J, N = 16, 0, 2
@@ -66,6 +66,46 @@ def test_completion_type_labels():
     stored = dict(STORED_P, label='2.K.2.16.0.P.a.a', hecke_orbit_code=make_orbit_code(2, 'K', N, K, J, 1, 1, 'P'))
     mp = completion_numbering([stored], [G], K, J, False)
     assert mp['tmp.a'][0] == '2.K.2.16.0.G.a.a' and mp['tmp.a'][1] == 1
+
+
+def test_label_map_old_labels():
+    # old labels: the stored P keeps .a, the new G is .b; the type labels are number_by_type's
+    rows = [dict(G), dict(P)]
+    new, old = number_by_type(rows), old_numbering(rows, K, J)
+    m, _ = match_stored([STORED_P], rows, N)
+    mp = completion_numbering([STORED_P], [rows[0]], K, J, True)
+    lm = level_label_map(rows, new, old, mp, True, m, [STORED_P])
+    assert lm == {'2.K.2.16.0.P.a.a': [SPACE + '.a', CODE_P, new['tmp.b'][2]],
+                  '2.K.2.16.0.G.a.a': [SPACE + '.b', mp['tmp.a'][2], new['tmp.a'][2]]}
+
+
+def test_label_map_type_labels():
+    # type labels: the stored G.a.a is the orbit with the larger sort key (number_by_type would call
+    # it G.a.b), and the missing orbit, with the smaller key, is written as G.a.b; the map must follow
+    # the labels and codes as stored and written, not number_by_type
+    small = row('tmp.s', 'G', 1, [None, 1, 1])
+    large = row('tmp.l', 'G', 1, [None, 5, 7])
+    rows = [small, large]
+    new, old = number_by_type(rows), old_numbering(rows, K, J)
+    assert new['tmp.l'][0] == '2.K.2.16.0.G.a.b'
+    code_ga = make_orbit_code(2, 'K', N, K, J, 1, 1, 'G')
+    stored = [{'label': '2.K.2.16.0.G.a.a', 'aut_rep_type': 'G', 'dim': 1, 'trace_lambda_p': [3, 5, 7],
+               'hecke_orbit': 1, 'hecke_orbit_code': code_ga}]
+    m, why = match_stored(stored, rows, N)
+    assert why is None and m == {'2.K.2.16.0.G.a.a': 1}
+    mp = completion_numbering(stored, [small], K, J, False)
+    assert mp['tmp.s'][0] == '2.K.2.16.0.G.a.b'
+    lm = level_label_map(rows, new, old, mp, False, m, stored)
+    assert lm == {'2.K.2.16.0.G.a.a': [old['tmp.l'][0], old['tmp.l'][2], code_ga],
+                  '2.K.2.16.0.G.a.b': [old['tmp.s'][0], old['tmp.s'][2], mp['tmp.s'][2]]}
+
+
+def test_label_map_new_level():
+    # a level with nothing stored: the map is number_by_type <-> old_numbering, as written
+    rows = [dict(G), dict(P)]
+    new, old = number_by_type(rows), old_numbering(rows, K, J)
+    assert level_label_map(rows, new, old, old, True) == level_label_map(rows, new, old, new, False) == {
+        new[t][0]: [old[t][0], old[t][2], new[t][2]] for t in ('tmp.a', 'tmp.b')}
 
 
 def test_merge_space_lists():

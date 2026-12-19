@@ -18,7 +18,8 @@ Labels.  By default the rows get the labels by type (common_populate.number_by_t
 labels (common_populate.old_numbering, 2.K.N.k.j.c.x, the code without type bits), as the rows
 stored before relabel_by_type: a load ahead of the relabel must use them, since relabel_by_type
 maps every stored row and refuses new codes equal to old ones.  PREFIX_label_map.json gives
-{type label: [old label, old code, type code]} for every orbit.  Every row gets multiplicity 1,
+{type label: [old label, old code, type code]} for every orbit of each level that is loaded,
+with the label and code it has in the database after the load (kept, for a stored orbit).  Every row gets multiplicity 1,
 as the stored paramodular rows.
 
 Stored levels.  A level whose forms are all stored is left as it is ('already stored, checked'),
@@ -203,6 +204,29 @@ def completion_numbering(stored, missing, k, j, old_labels):
     return out
 
 
+def level_label_map(rows, new, old, mapping, old_labels, matched=None, stored=()):
+    """{type label: [old label, old code, type code]} for the orbits of a level, as they are in the
+    database after the load: a stored orbit (matched: {stored label: index in rows}) with its stored
+    label and code, a new one with the label and code it is written with (mapping).  With
+    old_labels the type label and code are those number_by_type gives (new), which relabel_by_type
+    will give; without, the written ones are type labels, and the old ones come from old_numbering."""
+    by_index = {i: s for s in stored for lab, i in (matched or {}).items() if s['label'] == lab}
+    out = {}
+    for i, f in enumerate(rows):
+        t = f['label']
+        if i in by_index:
+            written = (by_index[i]['label'], int(by_index[i]['hecke_orbit_code']))
+        elif t in mapping:
+            written = (mapping[t][0], int(mapping[t][2]))
+        else:
+            continue
+        if old_labels:
+            out[new[t][0]] = [written[0], written[1], int(new[t][2])]
+        else:
+            out[written[0]] = [old[t][0], int(old[t][2]), written[1]]
+    return out
+
+
 def merge_space_lists(space_set, sp):
     """space_set with, in each list column, the stored value kept where the regenerated one is NULL;
     (None, reason) if a stored value differs from a regenerated one."""
@@ -290,20 +314,14 @@ def plan_level(k, j, N, old_labels=False, complete=False, label_map=None):
         done = set(matched.values())
         missing = [f for i, f in enumerate(rows) if i not in done]
         mapping = completion_numbering(stored, missing, k, j, old_labels)
-        for s_lab, i in matched.items():
-            # the stored row keeps its label; label_map records it
-            new_lab = new[rows[i]['label']]
-            if label_map is not None:
-                s_row = next(r for r in stored if r['label'] == s_lab)
-                label_map[new_lab[0]] = [s_lab, int(s_row['hecke_orbit_code']), int(new_lab[2])]
         space_set, why = merge_space_lists(space_set, sp)
         if space_set is None:
             return None, 'stored space columns differ from the regenerated ones: ' + why
+    else:
+        matched = {}
+    # only for a level that is loaded: the labels and codes as written (or kept, for a stored orbit)
     if label_map is not None:
-        for f in rows:
-            if f['label'] in mapping:
-                lab = mapping[f['label']] if old_labels else old[f['label']]
-                label_map[new[f['label']][0]] = [lab[0], int(lab[2]), int(new[f['label']][2])]
+        label_map.update(level_label_map(rows, new, old, mapping, old_labels, matched, stored))
     space_set = {c: v for c, v in space_set.items() if not same(v, sp.get(c))}
     new_rows, new_h = relabel(rows, hrows, mapping)
     updates = []
