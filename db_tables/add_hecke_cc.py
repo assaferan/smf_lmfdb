@@ -25,6 +25,21 @@ Sources of the eigenvalues:
     Hecke_Eigenvalues/paramodular/omf5_squares.py), and its traces must be those of
     smf_newforms.  The order of the embeddings is certified: at the first prime where two
     consecutive embeddings differ, their balls are disjoint.
+  * an orbit of level 1 and degree > 20 (--level1-cbs DATADIR): the exact eigenvalues of
+    CovariantsBinarySextics (DATADIR/k_j/ev_q.out, as read by add_level1_cbs.py: for each
+    eigenform y = T(p) (q = p) or T_1(p^2) (q = p^2) as [Tr(y), Tr(x y), ..., Tr(x^(d-1) y)]),
+    embedded with certified balls.  y is found exactly from the trace form (the Hankel matrix
+    of the power sums of field_poly, by Newton's identities); field_poly is totally real
+    (Sturm), its roots are isolated by arb (ComplexBallField.roots) and y is evaluated at the
+    real parts of the root balls, with the precision raised until every normalized value has
+    radius < 10^-30.  T(p^2) = T(p)^2 - p T_1(p^2) - ((p^2 + 1)(p + 1) - 1) p^(2k+j-6), as
+    add_level1_cbs.hecke_values.  The eigenform is the one of SMF(k, j) whose field
+    polynomial is the field_poly of smf_newforms and whose exact traces of T(p) are
+    trace_lambda_p; the ball traces of T(p^2) must be trace_lambda_p_square, and the order of
+    the embeddings is certified as for omf5.  Level 1 is stored in the families K, P and S:
+    the three orbits get the same rows (same order), with 'exact' True and error_bound as for
+    the omf5 balls (double_error over the stored eigenvalues); the root is the certified root
+    rounded to a double, and is not covered by error_bound.
 
 Normalization: w = 2k + j - 3, lambda_p_normalized = iota(lambda_p) / p^(w/2) (|.| <= 4 for
 the forms of type G, by Ramanujan) and lambda_p_square_normalized = iota(lambda_{p^2}) / p^w.
@@ -34,7 +49,7 @@ Usage (from the lmfdb root):
         reads the forms printed with 'exact' False from RUNDIR/N_k_j.out (not N_k_j_pP.out)
         into OUT.jsonl (no database needed; run it where the runs are)
     sage -python -m smf_lmfdb.db_tables.add_hecke_cc build [--balls OUT.jsonl ...] [--datafile PREFIX]
-        [--sample N]                                  # dry run
+        [--level1-cbs DATADIR] [--sample N]           # dry run
     sage -python -m smf_lmfdb.db_tables.add_hecke_cc build ... --apply
         writes PREFIX_hecke_cc.txt (the rows, in the format of psycodict's copy_from: a line of
         column names, a line of types, a blank line, then the rows separated by '|') and
@@ -44,7 +59,7 @@ Usage (from the lmfdb root):
 Undo: db.drop_table('smf_hecke_cc').
 
     sage -python -m smf_lmfdb.db_tables.add_hecke_cc append SELECTION [--balls OUT.jsonl ...]
-        [--datafile PREFIX] [--strict] [--sample N]   # dry run
+        [--level1-cbs DATADIR] [--datafile PREFIX] [--strict] [--sample N]   # dry run
     sage -python -m smf_lmfdb.db_tables.add_hecke_cc append SELECTION ... --apply
         adds to the existing smf_hecke_cc the rows of the selected orbits of smf_newforms that have
         none there yet, made exactly as build makes them (same sources, rules, row schema and
@@ -63,6 +78,9 @@ Undo: db.drop_table('smf_hecke_cc').
         smf_newforms, and those of degree <= 20 in smf_hecke_nf, before --apply.
         --newforms-json/--hecke-nf-json FILE: dry run on staged rows (json lists of smf_newforms /
         smf_hecke_nf rows) instead of those of the db.
+        When it inserts level-1 rows from --level1-cbs, --apply also sets the descriptions of the
+        columns exact, error_bound and embedding_root_real to those of generate_column_desc
+        (if they differ).
         Undo of an append: delete the rows with id > the old max id that it prints.
 
     sage -python -m smf_lmfdb.db_tables.add_hecke_cc fix-error-bounds --balls OUT.jsonl ... [--datafile PREFIX] [--apply]
@@ -80,6 +98,7 @@ import json
 import os
 import random
 import re
+import time
 from collections import Counter, defaultdict
 
 PRIMES = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97]
@@ -122,12 +141,12 @@ def generate_column_desc():
         'conrey_index': 'Conrey index n of the character (1)',
         'embedding_index': 'index i of the embedding, from 1: the embeddings are sorted by the vector (iota(lambda_p))_p over the good primes, comparing real parts, then imaginary parts',
         'embedding_m': 'index of the embedding among all the embeddings of the orbit (equal to embedding_index, the character being trivial)',
-        'embedding_root_real': 'real part of the image of the root of field_poly (of smf_newforms) under the embedding, rounded to a double: the exact root (exact true) or the certified root of omf5 (exact false), not covered by error_bound; NULL if the root is not known',
+        'embedding_root_real': 'real part of the image of the root of field_poly (of smf_newforms) under the embedding, rounded to a double: the exact root (from smf_hecke_nf), the certified root of omf5 (exact false) or the certified root of field_poly (level-1 forms of degree > 20, from the CovariantsBinarySextics data), not covered by error_bound; NULL if the root is not known',
         'embedding_root_imag': 'imaginary part of the image of the root of field_poly under the embedding, rounded to a double; NULL if the root is not known',
         'lambda_p_normalized': 'list of pairs [re, im] of iota(lambda_p)/p^(w/2), w = 2k + j - 3, for the primes p < 100 in order; [NULL, NULL] where p divides the level or lambda_p is not known',
         'lambda_p_square_normalized': 'list of pairs [re, im] of iota(lambda_{p^2})/p^w, the eigenvalue of T(p^2), for the primes p with p^2 < 100 in order; [NULL, NULL] where p divides the level or it is not known',
-        'exact': 'true if the values are embeddings of the exact eigenvalues of smf_hecke_nf (computed at 100 bits), false if they are midpoints of the certified balls of omf5 (Hecke fields of degree > 20)',
-        'error_bound': 'for exact false, an upper bound for the absolute error of every value of lambda_p_normalized and lambda_p_square_normalized of the orbit (the same on all its rows): the radius of the certified balls of omf5 plus the rounding of their midpoints to the stored doubles; it does not cover embedding_root_real/imag; NULL for exact true',
+        'exact': 'true if the values are embeddings of exact algebraic eigenvalues (from smf_hecke_nf, computed at 100 bits, or for level-1 forms of degree > 20 from the CovariantsBinarySextics data, by certified root isolation), false if they are midpoints of the certified balls of omf5 (Hecke fields of degree > 20)',
+        'error_bound': 'an upper bound for the absolute error of every value of lambda_p_normalized and lambda_p_square_normalized of the orbit (the same on all its rows): the radius of the certified balls (of omf5 for exact false; for the level-1 forms of degree > 20, of the certified evaluation of the exact CovariantsBinarySextics eigenvalues) plus the rounding of their midpoints to the stored doubles; it does not cover embedding_root_real/imag; NULL for the rows from smf_hecke_nf (degree <= 20)',
     }
 
 
@@ -205,8 +224,10 @@ def write_datafile(fname, rows, col_type):
 
 # ------------------------------------------------------------------ Sage part
 def sage_imports():
-    global QQ, ZZ, PolynomialRing, NumberField, prime_range, ComplexField, RealBallField, RR
-    from sage.all import QQ, ZZ, PolynomialRing, NumberField, prime_range, ComplexField, RealBallField, RR
+    global QQ, ZZ, PolynomialRing, NumberField, prime_range, ComplexField, RealBallField, RR, ComplexBallField, Matrix, \
+        vector, pari
+    from sage.all import QQ, ZZ, PolynomialRing, NumberField, prime_range, ComplexField, RealBallField, RR, ComplexBallField, \
+        Matrix, vector, pari
 
 
 def lambda_elements(h, col='lambda_p'):
@@ -521,6 +542,151 @@ def ball_part(orbits, forms, by_code):
             'notes': notes, 'dups': dups, 'maxerr': maxerr, 'balls': balls}
 
 
+# ------------------------------------------------------------------ level 1 (CovariantsBinarySextics)
+L1_DIGITS = 30          # radius of every normalized value < 10^-L1_DIGITS
+
+
+def cbs_read(fname):
+    """[(field polynomial string, [Tr(y), Tr(xy), ...])] in the order of the eigenforms (add_level1_cbs.read_eigenvalues)."""
+    out = []
+    for block in open(fname).read().strip().split('\n\n'):
+        lines = block.strip().split('\n')
+        assert lines[1].startswith('Total number'), fname
+        out.append((lines[2].strip(), [ZZ(t) for t in lines[3:]]))
+    return out
+
+
+def cbs_eigenforms(datadir, k, j, degrees):
+    """[(field_poly, {q: [Tr(x^i y)]})] for the eigenforms of SMF(k, j) of DATADIR/k_j whose degree is in degrees."""
+    d = os.path.join(datadir, '%d_%d' % (k, j))
+    qs = sorted(int(m.group(1)) for m in (re.match(r'ev_(\d+)\.out$', f) for f in os.listdir(d)) if m)
+    R = PolynomialRing(QQ, 'x')
+    forms = None
+    for q in qs:
+        ev = cbs_read(os.path.join(d, 'ev_%d.out' % q))
+        if forms is None:
+            forms = [(pol, {}) for pol, _ in ev]
+        assert len(ev) == len(forms) and all(a[0] == b[0] for a, b in zip(ev, forms)), (k, j, q)
+        for (_, vals), (_, tr) in zip(forms, ev):
+            vals[q] = tr
+    return [(R(pol), vals) for pol, vals in forms or [] if R(pol).degree() in degrees]
+
+
+def cbs_embeddings(poly, vals, k, j):
+    """The certified real embeddings of an eigenform of level 1 of the CovariantsBinarySextics data:
+    (roots, {p: [T(p)]}, {p: [T(p^2)]}, prec), lists of RealBalls in the order of the roots of poly."""
+    n = poly.degree()
+    if pari(poly).polsturm() != n:
+        raise ValueError("field_poly is not totally real")
+    ps = [ZZ(c) for c in pari(poly).polsym(2 * n - 2)]
+    ps[0] = ZZ(n)
+    Mi = Matrix(QQ, n, n, lambda a, b: ps[a + b]).inverse()        # Tr(x^i y) = sum_m y_m Tr(x^(i+m))
+    R = PolynomialRing(QQ, 'x')
+    ys = {q: R(list(Mi * vector(QQ, t))) for q, t in vals.items()}
+    for q, y in ys.items():
+        assert y.degree() < n
+    tp = [p for p in PRIMES if p in ys]
+    tsq = [p for p in SQ_PRIMES if p * p in ys and p in ys]
+    w = 2 * k + j - 3
+    bits = max(max(c.numerator().nbits() + c.denominator().nbits() for c in y.list()) for y in ys.values())
+    prec = bits + 256
+    while True:
+        CB = ComplexBallField(prec)
+        RB = RealBallField(prec)
+        zs = poly.roots(CB, multiplicities=False)        # isolated: each ball holds exactly one root
+        assert len(zs) == n
+        roots = [RB(z.real()) for z in zs]                # the roots are real (Sturm), so each lies in its real part
+        lam = {p: [ys[p](r) for r in roots] for p in tp}
+        l2 = {p: RB(p)**(2 * k + j - 6) for p in tsq}
+        lam2 = {p: [a**2 - p * ys[p * p](r) - ((p**2 + 1) * (p + 1) - 1) * l2[p] for a, r in zip(lam[p], roots)] for p in tsq}
+        rad = max([RR((x / RB(p).sqrt()**w).rad()) for p in tp for x in lam[p]] +
+                  [RR((x / RB(p)**w).rad()) for p in tsq for x in lam2[p]] + [RR(r.rad()) for r in roots])
+        if rad < RR(10)**(-L1_DIGITS):
+            return roots, lam, lam2, prec
+        prec *= 2
+        if prec > 2**22:
+            raise ValueError("precision %d not enough" % prec)
+
+
+def level1_part(datadir, forms):
+    """The rows of the newforms of level 1 and degree > 20 of forms, from the CovariantsBinarySextics data in
+    datadir; a dict as ball_part (matched: hecke_orbit_code -> (k, j, index of the eigenform))."""
+    rows, stats, problems, matched, maxerr = [], Counter(), [], {}, 0.0
+    by_wt = defaultdict(list)
+    for f in forms:
+        if f['level'] == 1 and f['dim'] > MAX_RING_DEGREE:
+            by_wt[tuple(f['weight'])].append(f)
+    for (k, j), fs in sorted(by_wt.items()):
+        try:
+            cbs = cbs_eigenforms(datadir, k, j, set(f['dim'] for f in fs))
+        except (OSError, AssertionError) as err:
+            problems += [(f['label'], 'no CovariantsBinarySextics data: %r' % err) for f in fs]
+            continue
+        done = {}                                         # index of the eigenform -> (embeddings, error) or problem
+        for f in fs:
+            dbpoly = [ZZ(c) for c in f['field_poly']] if f.get('field_poly') else None
+            hits = [i for i, (poly, vals) in enumerate(cbs) if poly.degree() == f['dim']
+                    and all(t is None or (p in vals and ZZ(vals[p][0]) == ZZ(t)) for p, t in zip(PRIMES, f['trace_lambda_p']))]
+            if len(hits) != 1:
+                problems.append((f['label'], '%d eigenforms of %d_%d have its degree and traces of T(p)' % (len(hits), k, j)))
+                continue
+            i = hits[0]
+            poly, vals = cbs[i]
+            if dbpoly is None or [ZZ(c) for c in poly.list()] != dbpoly:
+                problems.append((f['label'], 'the field polynomial of %d_%d #%d is not field_poly' % (k, j, i)))
+                continue
+            if i not in done:
+                t0 = time.time()
+                try:
+                    roots, lam, lam2, prec = cbs_embeddings(poly, vals, k, j)
+                except (ValueError, AssertionError) as err:
+                    done[i] = 'embeddings: %r' % err
+                else:
+                    w = 2 * k + j - 3
+                    RB = roots[0].parent()
+                    embs = sorted(range(len(roots)), key=lambda e: [float(lam[p][e].mid()) for p in sorted(lam)])
+                    bad = []
+                    for a, b in zip(embs, embs[1:]):
+                        ps = [p for p in sorted(lam) if float(lam[p][a].mid()) != float(lam[p][b].mid())]
+                        if not ps or lam[ps[0]][a].overlaps(lam[ps[0]][b]) or not lam[ps[0]][a] < lam[ps[0]][b]:
+                            bad.append('order not certified')
+                            break
+                    for p in lam2:
+                        s = sum(lam2[p])
+                        t = f['trace_lambda_p_square'][PRIMES.index(p)] if f.get('trace_lambda_p_square') else None
+                        if t is not None and (s.rad() + abs(s.mid() - s.mid().round()) >= 0.5 or ZZ(s.mid().round()) != ZZ(t)):
+                            bad.append(('traces of T(p^2) differ', p))
+                    for p in lam:
+                        s = sum(lam[p])
+                        if s.rad() + abs(s.mid() - s.mid().round()) >= 0.5 or ZZ(s.mid().round()) != ZZ(vals[p][0]):
+                            bad.append(('ball trace of T(p) is not the exact trace', p))
+                    if bad:
+                        done[i] = bad
+                    else:
+                        out, err = [], 0.0
+                        for e in embs:
+                            nv = {p: lam[p][e] / RB(p).sqrt()**w for p in lam}
+                            nv2 = {p: lam2[p][e] / RB(p)**w for p in lam2}
+                            # error_bound as for the omf5 balls: the stored eigenvalues only, not the root
+                            err = max([err] + [double_error(x) for x in list(nv.values()) + list(nv2.values())])
+                            out.append((roots[e], nv, nv2))
+                        done[i] = (out, err)
+                        print("  level 1, %d_%d: eigenform #%d of degree %d at %d bits, error %.2g, %.1f s"
+                              % (k, j, i, poly.degree(), prec, err, time.time() - t0), flush=True)
+            if not isinstance(done[i], tuple):
+                problems.append((f['label'], done[i]))
+                continue
+            out, err = done[i]
+            for n, (root, nv, nv2) in enumerate(out):
+                lp = [[float(nv[p].mid()), 0.0] if p in nv else [None, None] for p in PRIMES]
+                lp2 = [[float(nv2[p].mid()), 0.0] if p in nv2 else [None, None] for p in SQ_PRIMES]
+                rows.append(base_row(f, n + 1, '%s.1.%d' % (f['label'], n + 1), [float(root.mid()), 0.0], lp, lp2, True, err))
+            matched[f['hecke_orbit_code']] = (k, j, i)
+            stats[(f['family'], (k, j))] += 1
+            maxerr = max(maxerr, err)
+    return {'rows': rows, 'stats': stats, 'matched': matched, 'problems': problems, 'maxerr': maxerr}
+
+
 def sample_check(small, hnf, rows, sample):
     """Check the rows of sample random orbits of small (and of the 10 of largest degree) against a copy
     of WebNewform._embeddings; the summary dict."""
@@ -552,7 +718,7 @@ def sample_check(small, hnf, rows, sample):
             'largest_degree': max(f['dim'] for f in pick)}
 
 
-def build(balls, datafile, sample, apply, limit=None):
+def build(balls, datafile, sample, apply, limit=None, level1_cbs=None):
     sage_imports()
     from lmfdb import db
     base = datafile or 'smf_hecke_cc'
@@ -581,6 +747,17 @@ def build(balls, datafile, sample, apply, limit=None):
     rows += B['rows']
     stats.update(bstats)
     maxerr = B['maxerr']
+    # (iii) level 1, degree > 20, from the CovariantsBinarySextics data
+    L = level1_part(level1_cbs, forms) if level1_cbs else {'rows': [], 'stats': Counter(), 'matched': {}, 'problems': [], 'maxerr': 0.0}
+    rows += L['rows']
+    stats.update(L['stats'])
+    problems = problems + L['problems']
+    matched = dict(matched, **{c: [] for c in L['matched']})
+    summary['level1'] = {'loaded_newforms': sum(L['stats'].values()), 'rows': len(L['rows']), 'problems': L['problems'],
+                         'max_error_bound': L['maxerr']}
+    if level1_cbs:
+        print("level 1, degree > 20: %d newforms loaded (%d rows), %d problems, max error %.3g"
+              % (sum(L['stats'].values()), len(L['rows']), len(L['problems']), L['maxerr']))
     missing = Counter((f['family'], tuple(f['weight'])) for f in forms
                       if f['dim'] > MAX_RING_DEGREE and f['hecke_orbit_code'] not in matched)
     why = Counter(u[1].split(':')[0] for u in unmatched)
@@ -676,7 +853,7 @@ def _fingerprint(db, maxid):
 
 
 def append(labels=None, label_file=None, query=None, all_forms=False, balls=None, datafile=None, sample=60, apply=False,
-           strict=False, newforms_json=None, hecke_nf_json=None, expect_host=None, show=200):
+           strict=False, newforms_json=None, hecke_nf_json=None, expect_host=None, show=200, level1_cbs=None):
     """Add the rows of the selected newform orbits that have none in smf_hecke_cc; see the module docstring."""
     sage_imports()
     from lmfdb import db
@@ -764,10 +941,17 @@ def append(labels=None, label_file=None, query=None, all_forms=False, balls=None
     rows += B['rows']
     stats.update(B['stats'])
     problems = list(B['problems'])
-    without = no_ev + sorted(f['label'] for f in big if f['hecke_orbit_code'] not in B['matched'])
+    L = level1_part(level1_cbs, big) if level1_cbs else {'rows': [], 'stats': Counter(), 'matched': {}, 'problems': [], 'maxerr': 0.0}
+    rows += L['rows']
+    stats.update(L['stats'])
+    problems += L['problems']
+    without = no_ev + sorted(f['label'] for f in big if f['hecke_orbit_code'] not in B['matched'] and f['hecke_orbit_code'] not in L['matched'])
     print("degree <= 20: %d orbits, %d rows; %d without eigenvalues in smf_hecke_nf" % (len(small) - len(no_ev), nexact, len(no_ev)))
     print("degree > 20: %d orbits, %d omf5 run orbits read, %d matched, %d loaded (%d rows), %d problems, max error %.3g"
           % (len(big), len(orbits), len(B['matched']), sum(B['stats'].values()), len(B['rows']), len(problems), B['maxerr']))
+    if level1_cbs:
+        print("level 1, degree > 20: %d orbits loaded (%d rows), %d problems, max error %.3g"
+              % (sum(L['stats'].values()), len(L['rows']), len(L['problems']), L['maxerr']))
     if without:
         print("%d selected orbits get no rows: %s%s" % (len(without), without[:20], ' ...' if len(without) > 20 else ''))
 
@@ -806,7 +990,8 @@ def append(labels=None, label_file=None, query=None, all_forms=False, balls=None
         r = rows[0]
         print("   first row: %s" % {c: (v[:3] + ['...'] if isinstance(v, list) and len(v) > 3 else v) for c, v in r.items()})
     summary.update({'targets': len(targets), 'orbits_with_rows': len(loaded), 'rows': len(rows), 'exact_rows': nexact,
-                    'ball_rows': len(B['rows']), 'without_rows': without, 'problems': problems,
+                    'ball_rows': len(B['rows']), 'level1_rows': len(L['rows']), 'level1_max_error_bound': L['maxerr'],
+                    'without_rows': without, 'problems': problems,
                     'unmatched_run_orbits': B['unmatched'], 'without_root': B['notes'], 'duplicates': B['dups'],
                     'max_error_bound': B['maxerr'], 'orbits': [f['label'] for f in loaded],
                     'rows_by_weight': {'%s %s %s' % k_: v for k_, v in sorted(rpw.items())}})
@@ -855,6 +1040,13 @@ def append(labels=None, label_file=None, query=None, all_forms=False, balls=None
     print("%s after: %d rows (+%d), %d orbits added" % (TABLE, after['rows'], after['rows'] - before['rows'], len(got)))
     if not all(checks.values()):
         raise AppendError("read-back failed; the new rows are those with id > %d" % before['max_id'])
+    if L['rows']:
+        # the level-1 rows are exact with an error bound: the descriptions of these columns say so
+        desc = generate_column_desc()
+        for c in ['exact', 'error_bound', 'embedding_root_real']:
+            if db[TABLE].column_description(c) != desc[c]:
+                db[TABLE].column_description(c, desc[c])
+                print("   set the description of %s" % c)
     return summary
 
 
@@ -1019,6 +1211,7 @@ if __name__ == '__main__':
     b.add_argument('--datafile', help='prefix of the output files (default ./smf_hecke_cc)')
     b.add_argument('--sample', type=int, default=60, help='orbits checked against WebNewform._embeddings')
     b.add_argument('--limit', type=int, help='only the first LIMIT orbits of degree <= 20 (testing)')
+    b.add_argument('--level1-cbs', help='CovariantsBinarySextics data dir (k_j/ev_q.out) for the level-1 forms of degree > 20')
     b.add_argument('--apply', action='store_true', help='create the table and write the rows')
     a = sub.add_parser('append')
     a.add_argument('--labels', nargs='+', help='labels of newform orbits')
@@ -1035,6 +1228,7 @@ if __name__ == '__main__':
     a.add_argument('--hecke-nf-json', help='dry run on staged smf_hecke_nf rows (json list) instead of smf_hecke_nf')
     a.add_argument('--expect-host', help='refuse unless the db host is this (default with --apply: grace)')
     a.add_argument('--show', type=int, default=200, help='orbits listed in the output')
+    a.add_argument('--level1-cbs', help='CovariantsBinarySextics data dir (k_j/ev_q.out) for the level-1 forms of degree > 20')
     a.add_argument('--apply', action='store_true', help='insert the rows')
     x = sub.add_parser('fix-error-bounds')
     x.add_argument('--balls', nargs='+', required=True, help='json lines files written by extract (those of the build)')
@@ -1045,7 +1239,7 @@ if __name__ == '__main__':
     if args.cmd == 'extract':
         extract(args.out, args.dirs)
     elif args.cmd == 'build':
-        build(args.balls, args.datafile, args.sample, args.apply, args.limit)
+        build(args.balls, args.datafile, args.sample, args.apply, args.limit, args.level1_cbs)
     elif args.cmd == 'fix-error-bounds':
         try:
             fix_error_bounds(args.balls, args.datafile, args.apply, args.expect_host)
@@ -1054,6 +1248,7 @@ if __name__ == '__main__':
     else:
         try:
             append(args.labels, args.label_file, args.query, args.all_forms, args.balls, args.datafile, args.sample,
-                   args.apply, args.strict, args.newforms_json, args.hecke_nf_json, args.expect_host, args.show)
+                   args.apply, args.strict, args.newforms_json, args.hecke_nf_json, args.expect_host, args.show,
+                   args.level1_cbs)
         except AppendError as err:
             raise SystemExit("append: %s" % err)
