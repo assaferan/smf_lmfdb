@@ -108,14 +108,19 @@ def main(prefix, files, replace=False):
         by_space[(i['level'], tuple(i['weight']))].append(o)
     status, complete = [], {}
     for (N, (k, j)), os_ in sorted(by_space.items()):
-        forms = list(db.smf_newforms.search({'space_label': '2.K.%d.%d.%d.a' % (N, k, j)}, ['label', 'hecke_orbit_code']))
+        forms = list(db.smf_newforms.search({'space_label': '2.K.%d.%d.%d.a' % (N, k, j)}, ['label', 'hecke_orbit_code', 'fricke_eigenval']))
+        # every orbit must come from the kernel of its Fricke sign (fricke_of), whether or not
+        # the eigen stage already filtered by it (older outputs: from the kernel file's name)
+        fr = {f['hecke_orbit_code']: f['fricke_eigenval'] for f in forms}
+        wrong_sign = [o['label'] for o in os_
+                      if fricke_of(o['info'].get('jr_eps', file_eps(o['info'].get('file', ''))), k) not in (None, fr.get(o['hecke_orbit_code']))]
         matched = Counter(o['hecke_orbit_code'] for o in os_)
         no_nf = [f['label'] for f in forms if not db.smf_hecke_nf.exists({'hecke_orbit_code': f['hecke_orbit_code']})]
         missing = [f['label'] for f in forms if f['hecke_orbit_code'] not in matched and f['label'] not in no_nf]
         dup = [c for c, n in matched.items() if n > 1]
         precs = sorted({o['info']['prec'] for o in os_})
         st = {'level': N, 'weight': [k, j], 'db_newforms': len(forms), 'orbits': len(os_), 'missing': missing, 'no_hecke_nf': no_nf,
-              'duplicates': dup, 'precs': precs,
+              'duplicates': dup, 'precs': precs, 'wrong_fricke_sign': wrong_sign,
               'not_unit_content': [[o['label'], o['info'].get('multiplier_index'), o['info'].get('ideal_index')]
                                    for o in os_ if o['info']['content_index'] != 1],
               # for the loader and the site: normalizations that rest on GRH (class group and units
@@ -124,7 +129,7 @@ def main(prefix, files, replace=False):
               'rational_only': [[o['label'], o['info'].get('reason')] for o in os_ if o['info'].get('normalization') == 'rational']}
         if len(forms) == len(no_nf):
             st['status'] = 'no db newforms with smf_hecke_nf'
-        elif missing or dup or len(precs) != 1:
+        elif missing or dup or wrong_sign or len(precs) != 1:
             st['status'] = 'incomplete' if missing else 'problem'
         else:
             st['status'] = 'complete'
@@ -243,7 +248,22 @@ def load(fn):
             v = [QQ(0) if x in ('0.0', '-0.0') else QQ(x) for x in v]
             g[(n, r, m)] = Matrix(QQ, [[v[0], v[1]], [v[1], v[2]]])
         forms.append(g)
-    return N, D["k"], forms
+    return N, D["k"], forms, D.get("eps")
+
+
+def fricke_of(eps, k):
+    """The Fricke eigenvalue (smf_newforms.fricke_eigenval) of the forms in a
+    vector_jacobi_restriction kernel of sign eps: eps for k even, -eps for k odd (the same
+    convention as the scalar jacobi_restriction; checked on every (3,2), (4,2) and (5,2) orbit).
+    None if eps is unknown."""
+    if eps is None:
+        return None
+    return int(eps) if k % 2 == 0 else -int(eps)
+
+
+def file_eps(fn):
+    """The sign eps of a kernel file, from its name (vjr_N_k_plus.json / _minus.json)."""
+    return 1 if fn.endswith('plus.json') else -1 if fn.endswith('minus.json') else None
 
 
 def coeff(g, T, N, R=QQ):
@@ -293,10 +313,15 @@ def hecke_matrix(q, forms, N, k):
     return A, len(good)
 
 
-def match(N, k, K, lam):
+def match(N, k, K, lam, fricke=None):
     hits = []
     deg = 1 if K is QQ else K.degree()
-    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.%d.a' % (N, k, J), 'dim': deg}, ['label', 'hecke_orbit_code', 'field_disc_factorization']):
+    q = {'space_label': '2.K.%d.%d.%d.a' % (N, k, J), 'dim': deg}
+    if fricke is not None:
+        # only orbits with the Fricke sign of the kernel: one eigenvalue alone (one usable prime
+        # at a composite level) can match an old form of the other sign (2.K.70.4.2.a.b)
+        q['fricke_eigenval'] = fricke
+    for f in db.smf_newforms.search(q, ['label', 'hecke_orbit_code', 'field_disc_factorization']):
         h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']})
         if h is None:
             continue
@@ -444,7 +469,7 @@ def _normalize_vec_ideal(co, idx, Kd, B, Bi, first, order):
     return co, order
 
 
-def eigenforms(N, k, forms):
+def eigenforms(N, k, forms, fricke=None):
     """Eigenvectors of the first two Hecke operators T(p), p prime to N, on the span of the forms.
     Eigenspaces of dimension > 1 (old forms with equal eigenvalues away from N) are returned as None."""
     As = {}
@@ -460,7 +485,7 @@ def eigenforms(N, k, forms):
     if not ps:
         # no T(p), p < 12, determined on the whole span (composite levels with many old forms): for
         # each db orbit, the forms f of the span with T(p) f = lambda_p f wherever T(p) f is determined
-        return eigenforms_from_db(N, k, forms), used
+        return eigenforms_from_db(N, k, forms, fricke=fricke), used
     for c in [0, 1, -1, 2, 3]:
         T = As[ps[0]] + c * As[ps[1]] if len(ps) > 1 and c else As[ps[0]]
         cp = T.charpoly()
@@ -489,7 +514,7 @@ def eigenforms(N, k, forms):
     return out, used
 
 
-def eigenforms_from_db(N, k, forms, primes=(2, 3, 5, 7, 11, 13, 17, 19, 23)):
+def eigenforms_from_db(N, k, forms, primes=(2, 3, 5, 7, 11, 13, 17, 19, 23), fricke=None):
     """As qexp_from_eigenforms.eigenforms_from_db (good primes only): for each db orbit with an
     smf_hecke_nf row, the kernel of T(p) - lambda_p on the span (over the Hecke field), on the indices
     where T(p) of every form is determined; an eigenform if it is a line."""
@@ -497,7 +522,12 @@ def eigenforms_from_db(N, k, forms, primes=(2, 3, 5, 7, 11, 13, 17, 19, 23)):
     idx = sorted(set().union(*[set(g) for g in forms]))
     Ps = prime_range(100)
     images = {}
-    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.%d.a' % (N, k, J)}, ['label', 'hecke_orbit_code']):
+    q = {'space_label': '2.K.%d.%d.%d.a' % (N, k, J)}
+    if fricke is not None:
+        # a db orbit of the other Fricke sign is not in this kernel: with few equations, a line
+        # of the kernel would be spurious (2.K.78.4.2.a.b, 2.K.106.4.2.a.a in the plus kernels)
+        q['fricke_eigenval'] = fricke
+    for f in db.smf_newforms.search(q, ['label', 'hecke_orbit_code']):
         h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']})
         if h is None:
             continue
@@ -579,19 +609,21 @@ def eigen(outname, files):
     """Normalized eigenforms of the vector_jacobi_restriction kernels in files, written to outname."""
     res = []
     for fn in files:
-        N, k, forms = load(fn)
-        efs, used = eigenforms(N, k, forms)
+        N, k, forms, eps = load(fn)
+        fricke = fricke_of(eps if eps is not None else file_eps(fn), k)
+        efs, used = eigenforms(N, k, forms, fricke=fricke)
         for K, lam, F in efs:
             if K is None:
                 print(json.dumps({'file': fn, 'skipped': lam}), flush=True)
                 continue
-            hit = match(N, k, K, lam)
+            hit = match(N, k, K, lam, fricke=fricke)
             if hit is None:     # an old form: its eigenvalues are those of a newform of lower level
                 print(json.dumps({'file': fn, 'no newform match (old?)': {str(p): str(v) for p, v in lam.items()}}), flush=True)
                 continue
             f, h, Kd, B, s = hit
             co, idx, order = normalize_vec(F, K, f, h, Kd, B, s)
             info = {'file': fn, 'label': f['label'], 'level': N, 'weight': [k, J], 'dim': B.nrows(),
+                    'jr_eps': eps if eps is not None else file_eps(fn), 'fricke': fricke,
                     'lambda': {str(p): str(v) for p, v in lam.items()}, 'usable_indices': used,
                     'nonzero': len(co), 'content_index': idx,
                     'max_abs': int(max(abs(x) for v in co.values() for x in v))}
