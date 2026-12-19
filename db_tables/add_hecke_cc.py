@@ -42,12 +42,45 @@ Usage (from the lmfdb root):
         in.  --sample N checks the labels, order and values of N orbits of degree <= 20 against
         a copy of WebNewform._embeddings.
 Undo: db.drop_table('smf_hecke_cc').
+
+    sage -python -m smf_lmfdb.db_tables.add_hecke_cc append SELECTION [--balls OUT.jsonl ...]
+        [--datafile PREFIX] [--strict] [--sample N]   # dry run
+    sage -python -m smf_lmfdb.db_tables.add_hecke_cc append SELECTION ... --apply
+        adds to the existing smf_hecke_cc the rows of the selected orbits of smf_newforms that have
+        none there yet, made exactly as build makes them (same sources, rules, row schema and
+        embedding_index).  SELECTION is any of --labels L ..., --label-file FILE (one label per
+        line, or a json list) and --query JSON (a query on smf_newforms, e.g. '{"weight": [2, 0]}'),
+        combined with AND, or --all.  A selected orbit that already has rows is reported and
+        skipped (with --strict: an error, nothing done); existing rows are never deleted or
+        rewritten.  The table is not created or reloaded, its indexes are kept (copy_from with
+        reindex=False), its ids are not resorted.  The dry run writes PREFIX_hecke_cc.txt and
+        PREFIX_summary.json (default PREFIX ./smf_hecke_cc_append) and prints what it would insert;
+        --apply copies the file in, refusing if there are problems, if the db host is not grace
+        (--expect-host), or if the forms were read from staged files, then reads back with exact
+        counts and checks: total = before + inserted, the rows with id <= the old max id are the old
+        rows unchanged (sum of hashtext of the rows), the new rows are the target orbits with dim
+        rows each and distinct labels, and the indexes are the same.  The orbits must be in
+        smf_newforms, and those of degree <= 20 in smf_hecke_nf, before --apply.
+        --newforms-json/--hecke-nf-json FILE: dry run on staged rows (json lists of smf_newforms /
+        smf_hecke_nf rows) instead of those of the db.
+        Undo of an append: delete the rows with id > the old max id that it prints.
+
+    sage -python -m smf_lmfdb.db_tables.add_hecke_cc fix-error-bounds --balls OUT.jsonl ... [--datafile PREFIX] [--apply]
+        recomputes error_bound of the rows with exact false (ball rows) of smf_hecke_cc: until
+        2026-12-19 it was the largest ball radius (~1e-28), which ignores the rounding of the stored
+        midpoints to doubles (~1e-16 |x|).  Now, as in build, it is the same on every row of an
+        orbit: the largest over the stored eigenvalue doubles d (lambda_p_normalized,
+        lambda_p_square_normalized; not the root) of the orbit of a bound for |x - d|, x in the
+        ball of d of the omf5 run (runs matched as build does).  Dry run by default: writes
+        PREFIX_update.txt (id|error_bound) and reads it back; --apply updates error_bound in place
+        (update_from_file keyed by id) and reads back every row.
 """
 import argparse
 import json
 import os
 import random
 import re
+import time
 from collections import Counter, defaultdict
 
 PRIMES = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97]
@@ -90,12 +123,12 @@ def generate_column_desc():
         'conrey_index': 'Conrey index n of the character (1)',
         'embedding_index': 'index i of the embedding, from 1: the embeddings are sorted by the vector (iota(lambda_p))_p over the good primes, comparing real parts, then imaginary parts',
         'embedding_m': 'index of the embedding among all the embeddings of the orbit (equal to embedding_index, the character being trivial)',
-        'embedding_root_real': 'real part of the image of the root of field_poly (of smf_newforms) under the embedding; NULL if the root is not known',
-        'embedding_root_imag': 'imaginary part of the image of the root of field_poly under the embedding; NULL if the root is not known',
+        'embedding_root_real': 'real part of the image of the root of field_poly (of smf_newforms) under the embedding, rounded to a double: the exact root (exact true) or the certified root of omf5 (exact false), not covered by error_bound; NULL if the root is not known',
+        'embedding_root_imag': 'imaginary part of the image of the root of field_poly under the embedding, rounded to a double; NULL if the root is not known',
         'lambda_p_normalized': 'list of pairs [re, im] of iota(lambda_p)/p^(w/2), w = 2k + j - 3, for the primes p < 100 in order; [NULL, NULL] where p divides the level or lambda_p is not known',
         'lambda_p_square_normalized': 'list of pairs [re, im] of iota(lambda_{p^2})/p^w, the eigenvalue of T(p^2), for the primes p with p^2 < 100 in order; [NULL, NULL] where p divides the level or it is not known',
         'exact': 'true if the values are embeddings of the exact eigenvalues of smf_hecke_nf (computed at 100 bits), false if they are midpoints of the certified balls of omf5 (Hecke fields of degree > 20)',
-        'error_bound': 'for exact false, an upper bound for the absolute error of every value of lambda_p_normalized, lambda_p_square_normalized and of the root (the largest radius of the balls); NULL for exact true',
+        'error_bound': 'for exact false, an upper bound for the absolute error of every value of lambda_p_normalized and lambda_p_square_normalized of the orbit (the same on all its rows): the radius of the certified balls of omf5 plus the rounding of their midpoints to the stored doubles; it does not cover embedding_root_real/imag; NULL for exact true',
     }
 
 
@@ -351,17 +384,34 @@ def ball_rows(f, orb):
         if not ps or a[1][ps[0]].overlaps(b[1][ps[0]]) or not a[1][ps[0]] < b[1][ps[0]]:
             problems.append('order not certified')
             break
-    rows, err = [], 0
-    for i, (root, vals, vals2) in enumerate(embs):
+    # error_bound: the same for every row of the orbit, the largest over its stored eigenvalues
+    # (lambda_p_normalized, lambda_p_square_normalized; not the root) of a bound for
+    # |x - float(x.mid())|, the ball radius and the rounding of the midpoint to a double (the radius
+    # alone is ~1e-28, the rounding ~1e-16 |x|); rad, the largest radius (root included, as
+    # before), chooses between two runs of the same orbit
+    balls, err, rad = [], 0.0, 0.0
+    for root, vals, vals2 in embs:
         nv = {p: vals[p] / R(p).sqrt() ** w for p in vals}
         nv2 = {p: vals2[p] / R(p) ** w for p in vals2}
-        e = max([x.rad() for x in list(nv.values()) + list(nv2.values())] + ([root.rad()] if root is not None else []))
-        err = max(err, e)
+        xs = list(nv.values()) + list(nv2.values())
+        rad = max(rad, float(max(x.rad() for x in xs + ([root] if root is not None else []))))
+        err = max([err] + [double_error(x) for x in xs])
+        balls.append((root, nv, nv2))
+    rows = []
+    for i, (root, nv, nv2) in enumerate(balls):
         lp = [[float(nv[p].mid()), 0.0] if p in nv else [None, None] for p in PRIMES]
         lp2 = [[float(nv2[p].mid()), 0.0] if p in nv2 else [None, None] for p in SQ_PRIMES]
         rows.append(base_row(f, i + 1, '%s.1.%d' % (f['label'], i + 1),
-                             [float(root.mid()), 0.0] if root is not None else None, lp, lp2, False, float(RR(e).nextabove())))
-    return rows, problems, notes, float(err)
+                             [float(root.mid()), 0.0] if root is not None else None, lp, lp2, False, err))
+    return rows, problems, notes, err, rad, balls
+
+
+def double_error(x, d=None):
+    """A double >= |x - d| for every point x of the ball x, d the double stored for it (by default
+    float(x.mid())): the radius of x and the rounding of its midpoint to a double."""
+    if d is None:
+        d = float(x.mid())
+    return float(RR((x - x.parent()(d)).abs().upper()).nextabove())
 
 
 # ------------------------------------------------------------------ main
@@ -370,24 +420,10 @@ NF_COLS = ['label', 'hecke_orbit_code', 'family', 'level', 'weight', 'dim', 'cha
 HNF_COLS = ['hecke_orbit_code', 'field_poly', 'hecke_ring_numerators', 'hecke_ring_denominators', 'lambda_p', 'lambda_p_square']
 
 
-def build(balls, datafile, sample, apply, limit=None):
-    sage_imports()
-    from lmfdb import db
-    base = datafile or 'smf_hecke_cc'
-    summary = {'rows': {}, 'exact': {}, 'balls': {}}
-    forms = list(db.smf_newforms.search({}, NF_COLS))
-    by_code = {f['hecke_orbit_code']: f for f in forms}
-    print("%d newforms" % len(forms))
-
-    # (i) degree <= 20, from smf_hecke_nf
-    hnf = {}
-    for h in db.smf_hecke_nf.search({}, HNF_COLS):
-        assert h['hecke_orbit_code'] not in hnf, h['hecke_orbit_code']
-        hnf[h['hecke_orbit_code']] = h
+def exact_part(small, hnf):
+    """The rows of the orbits small (degree <= 20) from their smf_hecke_nf rows hnf (by code):
+    (rows, Counter of the orbits with rows by (family, weight), labels of the orbits without eigenvalues)."""
     rows, stats, no_ev = [], Counter(), []
-    small = [f for f in forms if f['dim'] <= MAX_RING_DEGREE]
-    if limit:
-        small = small[:limit]
     for n, f in enumerate(small):
         rs = exact_rows(f, hnf.get(f['hecke_orbit_code']))
         if rs is None:
@@ -398,17 +434,29 @@ def build(balls, datafile, sample, apply, limit=None):
         stats[(f['family'], tuple(f['weight']))] += 1
         if n % 1000 == 0:
             print("  %d/%d orbits of degree <= 20" % (n, len(small)), flush=True)
-    summary['exact'] = {'orbits': sum(stats.values()), 'rows': len(rows),
-                        'orbits_without_eigenvalues': len(no_ev), 'without_eigenvalues': no_ev}
-    print("degree <= 20: %d orbits, %d rows; %d orbits without eigenvalues" % (sum(stats.values()), len(rows), len(no_ev)))
+    return rows, stats, no_ev
 
-    # (ii) degree > 20, from the omf5 balls
+
+def read_balls(balls, keys=None):
+    """The omf5 orbits of the json lines files balls (written by extract); if keys is given, only those
+    whose (N, k, j, degree) is in keys."""
     R = RealBallField(200)
     orbits = []
     for fn in balls or []:
         with open(fn) as F:
             for line in F:
-                orbits.append(Orbit(json.loads(line), R))
+                rec = json.loads(line)
+                if keys is not None and (rec['N'], rec['k'], rec['j'], len(rec['field_poly']) - 1) not in keys:
+                    continue
+                orbits.append(Orbit(rec, R))
+    return orbits
+
+
+def ball_part(orbits, forms, by_code):
+    """Match the omf5 orbits to the newforms of family K and degree > 20 of forms (the forms of family
+    K of forms are also searched for old forms, to explain the orbits that match nothing), and make
+    the rows of the matched newforms.  Returns a dict: rows, stats (Counter of the loaded newforms by
+    (family, weight)), matched, unmatched, problems, notes, dups, maxerr."""
     big = defaultdict(list)          # (N, k, j, dim) -> newforms of family K
     for f in forms:
         if f['family'] == 'K' and f['dim'] > MAX_RING_DEGREE:
@@ -438,16 +486,18 @@ def build(balls, datafile, sample, apply, limit=None):
             unmatched.append((orb.name(), 'traces differ from %s' % [f['label'] for f in cands]))
         else:
             unmatched.append((orb.name(), 'no newform of this level, weight and dimension in smf_newforms'))
-    bstats, problems, notes, maxerr, dups = Counter(), [], [], 0.0, []
+    rows, bstats, problems, notes, maxerr, dups = [], Counter(), [], [], 0.0, []
+    balls = {}                       # hecke_orbit_code -> [the normalized balls of each good run]
     for code, orbs in sorted(matched.items()):
         f = by_code[code]
         best = None
+        runs = []
         for orb in orbs:
             bad = orb.check_traces(f['trace_lambda_p'], f.get('trace_lambda_p_square'))
             if bad:
                 problems.append((f['label'], orb.name(), 'traces of T(p^2) differ: %s' % bad))
                 continue
-            rs, prob, note, err = ball_rows(f, orb)
+            rs, prob, note, err, rad, bl = ball_rows(f, orb)
             if note:
                 notes.append((f['label'], orb.name(), note))
             if prob:
@@ -458,15 +508,80 @@ def build(balls, datafile, sample, apply, limit=None):
                 diff = max(abs(a - b) for r, s in zip(rs, best[0]) for x, y in zip(r['lambda_p_normalized'], s['lambda_p_normalized'])
                            for a, b in zip(x, y) if a is not None)
                 dups.append((f['label'], [o.name() for o in orbs], diff))
-                if err >= best[1]:
-                    continue
-            best = (rs, err)
+            runs.append(bl)
+            if best is not None and rad >= best[2]:
+                continue
+            best = (rs, err, rad)
         if best is None:
             continue
+        balls[code] = runs
         rows += best[0]
         maxerr = max(maxerr, best[1])
         bstats[(f['family'], tuple(f['weight']))] += 1
-        stats[(f['family'], tuple(f['weight']))] += 1
+    return {'rows': rows, 'stats': bstats, 'matched': matched, 'unmatched': unmatched, 'problems': problems,
+            'notes': notes, 'dups': dups, 'maxerr': maxerr, 'balls': balls}
+
+
+def sample_check(small, hnf, rows, sample):
+    """Check the rows of sample random orbits of small (and of the 10 of largest degree) against a copy
+    of WebNewform._embeddings; the summary dict."""
+    rnd = random.Random(1)
+    have = set(r['label'] for r in rows)
+    done = [f for f in small if f['hecke_orbit_code'] in hnf and f['label'] + '.1.1' in have]
+    if not done:
+        return None
+    pick = rnd.sample(done, min(sample, len(done)))
+    pick += sorted([f for f in done if f not in pick], key=lambda f: -f['dim'])[:10]     # and the largest fields
+    byl = {r['label']: r for r in rows}
+    bad = []
+    for f in pick:
+        k, j = f['weight']
+        w = 2 * k + j - 3
+        site = site_embeddings(hnf[f['hecke_orbit_code']], f['label'])
+        for lab, root, vals in site:
+            r = byl[lab]
+            ok = abs(float(root.real()) - r['embedding_root_real']) + abs(float(root.imag()) - r['embedding_root_imag']) < 1e-12
+            for i, p in enumerate(PRIMES):
+                if p in vals and f['level'] % p:
+                    z = vals[p] / (vals[p].parent()(p) ** (QQ(w) / 2))
+                    ok = ok and abs(complex(z) - complex(*r['lambda_p_normalized'][i])) < 1e-12
+            if not ok:
+                bad.append(lab)
+    print("sample check against WebNewform._embeddings: %d orbits (%d embeddings, degree up to %d), %d disagreements"
+          % (len(pick), sum(f['dim'] for f in pick), max(f['dim'] for f in pick), len(bad)))
+    return {'orbits': len(pick), 'embeddings': sum(f['dim'] for f in pick), 'disagreements': bad,
+            'largest_degree': max(f['dim'] for f in pick)}
+
+
+def build(balls, datafile, sample, apply, limit=None):
+    sage_imports()
+    from lmfdb import db
+    base = datafile or 'smf_hecke_cc'
+    summary = {'rows': {}, 'exact': {}, 'balls': {}}
+    forms = list(db.smf_newforms.search({}, NF_COLS))
+    by_code = {f['hecke_orbit_code']: f for f in forms}
+    print("%d newforms" % len(forms))
+
+    # (i) degree <= 20, from smf_hecke_nf
+    hnf = {}
+    for h in db.smf_hecke_nf.search({}, HNF_COLS):
+        assert h['hecke_orbit_code'] not in hnf, h['hecke_orbit_code']
+        hnf[h['hecke_orbit_code']] = h
+    small = [f for f in forms if f['dim'] <= MAX_RING_DEGREE]
+    if limit:
+        small = small[:limit]
+    rows, stats, no_ev = exact_part(small, hnf)
+    summary['exact'] = {'orbits': sum(stats.values()), 'rows': len(rows),
+                        'orbits_without_eigenvalues': len(no_ev), 'without_eigenvalues': no_ev}
+    print("degree <= 20: %d orbits, %d rows; %d orbits without eigenvalues" % (sum(stats.values()), len(rows), len(no_ev)))
+
+    # (ii) degree > 20, from the omf5 balls
+    orbits = read_balls(balls)
+    B = ball_part(orbits, forms, by_code)
+    matched, unmatched, problems, notes, dups, bstats = B['matched'], B['unmatched'], B['problems'], B['notes'], B['dups'], B['stats']
+    rows += B['rows']
+    stats.update(bstats)
+    maxerr = B['maxerr']
     missing = Counter((f['family'], tuple(f['weight'])) for f in forms
                       if f['dim'] > MAX_RING_DEGREE and f['hecke_orbit_code'] not in matched)
     why = Counter(u[1].split(':')[0] for u in unmatched)
@@ -490,30 +605,7 @@ def build(balls, datafile, sample, apply, limit=None):
 
     # check against the page
     if sample:
-        rnd = random.Random(1)
-        have = set(labels)
-        done = [f for f in small if f['hecke_orbit_code'] in hnf and f['label'] + '.1.1' in have]
-        pick = rnd.sample(done, min(sample, len(done)))
-        pick += sorted([f for f in done if f not in pick], key=lambda f: -f['dim'])[:10]     # and the largest fields
-        byl = {r['label']: r for r in rows}
-        bad = []
-        for f in pick:
-            k, j = f['weight']
-            w = 2 * k + j - 3
-            site = site_embeddings(hnf[f['hecke_orbit_code']], f['label'])
-            for lab, root, vals in site:
-                r = byl[lab]
-                ok = abs(float(root.real()) - r['embedding_root_real']) + abs(float(root.imag()) - r['embedding_root_imag']) < 1e-12
-                for i, p in enumerate(PRIMES):
-                    if p in vals and f['level'] % p:
-                        z = vals[p] / (vals[p].parent()(p) ** (QQ(w) / 2))
-                        ok = ok and abs(complex(z) - complex(*r['lambda_p_normalized'][i])) < 1e-12
-                if not ok:
-                    bad.append(lab)
-        summary['sample_check'] = {'orbits': len(pick), 'embeddings': sum(f['dim'] for f in pick), 'disagreements': bad,
-                                   'largest_degree': max(f['dim'] for f in pick)}
-        print("sample check against WebNewform._embeddings: %d orbits (%d embeddings, degree up to %d), %d disagreements"
-              % (len(pick), sum(f['dim'] for f in pick), max(f['dim'] for f in pick), len(bad)))
+        summary['sample_check'] = sample_check(small, hnf, rows, sample)
 
     col_type = generate_column_types()
     write_datafile(base + '_hecke_cc.txt', rows, col_type)
@@ -535,6 +627,391 @@ def build(balls, datafile, sample, apply, limit=None):
     print("created %s with %d rows" % (TABLE, db[TABLE].count()))
 
 
+# ------------------------------------------------------------------ append
+class AppendError(Exception):
+    pass
+
+
+def read_labels(fname):
+    """Labels of newform orbits, from a json list or one per line (blank lines and '#' comments skipped)."""
+    with open(fname) as F:
+        text = F.read()
+    if text.lstrip().startswith('['):
+        return [str(x) for x in json.loads(text)]
+    return [w for line in text.splitlines() for w in line.split('#')[0].split()]
+
+
+def _staged_match(r, q):
+    """r satisfies the psycodict query q (staged rows: only equality and $in)."""
+    for k, v in q.items():
+        x = r.get(k)
+        if isinstance(v, dict):
+            if set(v) != {'$in'}:
+                raise AppendError("--query on staged rows: only equality and $in are supported")
+            if x not in v['$in']:
+                return False
+        elif x != v:
+            return False
+    return True
+
+
+def _count(db, where='TRUE', values=None):
+    """Exact COUNT(*) of the rows of smf_hecke_cc satisfying where (not table.count(): its stats can be stale)."""
+    from psycopg.sql import SQL, Identifier
+    return db._execute(SQL('SELECT COUNT(*) FROM {} WHERE ' + where).format(Identifier(TABLE)), values).fetchone()[0]
+
+
+def _state(db):
+    """(row count, max id, indexes, fingerprint of the rows) of smf_hecke_cc."""
+    from psycopg.sql import SQL, Identifier
+    T = Identifier(TABLE)
+    n, maxid, fp = db._execute(SQL('SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(hashtext(t::text)::bigint), 0) FROM {} t').format(T)).fetchone()
+    idx = sorted(tuple(r) for r in db._execute(SQL('SELECT indexname, indexdef FROM pg_indexes WHERE tablename = %s'), [TABLE]))
+    return {'rows': n, 'max_id': maxid, 'indexes': idx, 'fingerprint': int(fp)}
+
+
+def _fingerprint(db, maxid):
+    from psycopg.sql import SQL, Identifier
+    return int(db._execute(SQL('SELECT COALESCE(SUM(hashtext(t::text)::bigint), 0) FROM {} t WHERE id <= %s').format(Identifier(TABLE)),
+                           [maxid]).fetchone()[0])
+
+
+def append(labels=None, label_file=None, query=None, all_forms=False, balls=None, datafile=None, sample=60, apply=False,
+           strict=False, newforms_json=None, hecke_nf_json=None, expect_host=None, show=200):
+    """Add the rows of the selected newform orbits that have none in smf_hecke_cc; see the module docstring."""
+    sage_imports()
+    from lmfdb import db
+    from psycopg.sql import SQL
+    base = datafile or 'smf_hecke_cc_append'
+    staged = bool(newforms_json or hecke_nf_json)
+    user, addr = db._execute(SQL('SELECT current_user, inet_server_addr()')).fetchone()
+    host = db.conn.info.host
+    print("connected to host %s (%s) as %s" % (host, addr, user))
+    if apply and expect_host is None:
+        expect_host = 'grace'
+    if expect_host and host != expect_host:
+        raise AppendError("connected to %s, expected %s" % (host, expect_host))
+    if TABLE not in db.tablenames:
+        raise AppendError("%s does not exist (append adds to it; build creates it)" % TABLE)
+    if apply and staged:
+        raise AppendError("--apply reads the orbits from smf_newforms and smf_hecke_nf only: load the forms first")
+
+    # the selected orbits
+    want = list(labels or [])
+    if label_file:
+        want += read_labels(label_file)
+    q = json.loads(query) if query else {}
+    if not (want or q or all_forms):
+        raise AppendError("select the orbits: --labels, --label-file, --query or --all")
+    if want:
+        if 'label' in q:
+            raise AppendError("give the labels either in --query or with --labels/--label-file")
+        q['label'] = {'$in': sorted(set(want))}
+    if newforms_json:
+        with open(newforms_json) as F:
+            forms = [{c: f.get(c) for c in NF_COLS} for f in json.load(F) if _staged_match(f, q)]
+    else:
+        forms = list(db.smf_newforms.search(q, NF_COLS))
+    by_code = {f['hecke_orbit_code']: f for f in forms}
+    if len(by_code) != len(forms):
+        raise AppendError("two selected orbits have the same hecke_orbit_code")
+    not_found = sorted(set(want) - set(f['label'] for f in forms))
+    print("selected %d orbits (%d rows) from %s; %d requested labels not found there%s"
+          % (len(forms), sum(f['dim'] for f in forms), newforms_json or 'smf_newforms', len(not_found),
+             (': %s' % not_found[:20]) if not_found else ''))
+    codes = sorted(by_code)
+    if staged:
+        in_nf = _count_in(db, 'smf_newforms', codes)
+        in_hnf = _count_in(db, 'smf_hecke_nf', codes)
+        print("staged orbits already in smf_newforms: %d, in smf_hecke_nf: %d (of %d)" % (in_nf, in_hnf, len(codes)))
+
+    # the orbits that have rows already: skipped (an error with strict)
+    have = dict(db._execute(SQL('SELECT hecke_orbit_code, COUNT(*) FROM smf_hecke_cc WHERE hecke_orbit_code = ANY(%s) '
+                                'GROUP BY hecke_orbit_code'), [codes]).fetchall())
+    overlap = [f for f in forms if f['hecke_orbit_code'] in have]
+    print("%d of the selected orbits already have rows in %s (%d rows): %s"
+          % (len(overlap), TABLE, sum(have.values()), 'skipped' if not strict else 'ERROR (--strict)'))
+    for f in overlap[:20]:
+        print("   HAS ROWS %s (code %d, dim %d): %d rows" % (f['label'], f['hecke_orbit_code'], f['dim'], have[f['hecke_orbit_code']]))
+    if len(overlap) > 20:
+        print("   ... and %d more" % (len(overlap) - 20))
+    summary = {'selected': len(forms), 'not_found': not_found,
+               'already_in_table': {f['label']: have[f['hecke_orbit_code']] for f in overlap}}
+    if strict and overlap:
+        raise AppendError("%d selected orbits already have rows in %s; nothing done" % (len(overlap), TABLE))
+    targets = [f for f in forms if f['hecke_orbit_code'] not in have]
+    print("%d orbits to add (%d of degree <= 20, %d of degree > 20)"
+          % (len(targets), sum(f['dim'] <= MAX_RING_DEGREE for f in targets), sum(f['dim'] > MAX_RING_DEGREE for f in targets)))
+
+    # the rows, as build makes them
+    small = [f for f in targets if f['dim'] <= MAX_RING_DEGREE]
+    hnf = {}
+    if hecke_nf_json:
+        with open(hecke_nf_json) as F:
+            for h in json.load(F):
+                if h['hecke_orbit_code'] in by_code:
+                    assert h['hecke_orbit_code'] not in hnf, h['hecke_orbit_code']
+                    hnf[h['hecke_orbit_code']] = {c: h.get(c) for c in HNF_COLS}
+    elif small:
+        for h in db.smf_hecke_nf.search({'hecke_orbit_code': {'$in': [f['hecke_orbit_code'] for f in small]}}, HNF_COLS):
+            assert h['hecke_orbit_code'] not in hnf, h['hecke_orbit_code']
+            hnf[h['hecke_orbit_code']] = h
+    rows, stats, no_ev = exact_part(small, hnf)
+    nexact = len(rows)
+    big = [f for f in targets if f['dim'] > MAX_RING_DEGREE]
+    keys = set((f['level'], f['weight'][0], f['weight'][1], f['dim']) for f in big if f['family'] == 'K')
+    orbits = read_balls(balls, keys) if keys else []
+    B = ball_part(orbits, big, by_code)
+    rows += B['rows']
+    stats.update(B['stats'])
+    problems = list(B['problems'])
+    without = no_ev + sorted(f['label'] for f in big if f['hecke_orbit_code'] not in B['matched'])
+    print("degree <= 20: %d orbits, %d rows; %d without eigenvalues in smf_hecke_nf" % (len(small) - len(no_ev), nexact, len(no_ev)))
+    print("degree > 20: %d orbits, %d omf5 run orbits read, %d matched, %d loaded (%d rows), %d problems, max error %.3g"
+          % (len(big), len(orbits), len(B['matched']), sum(B['stats'].values()), len(B['rows']), len(problems), B['maxerr']))
+    if without:
+        print("%d selected orbits get no rows: %s%s" % (len(without), without[:20], ' ...' if len(without) > 20 else ''))
+
+    # consistency: per orbit, embedding_index 1..dim; labels new
+    per = defaultdict(list)
+    for r in rows:
+        per[r['hecke_orbit_code']].append(r['embedding_index'])
+    for code, idx in per.items():
+        if sorted(idx) != list(range(1, by_code[code]['dim'] + 1)):
+            problems.append((by_code[code]['label'], 'embedding indices %s' % sorted(idx)))
+    labs = [r['label'] for r in rows]
+    if len(set(labs)) != len(labs):
+        problems.append(('duplicate labels among the new rows',))
+    clash = [r[0] for r in db._execute(SQL('SELECT label FROM smf_hecke_cc WHERE label = ANY(%s)'), [labs])] if labs else []
+    if clash:
+        problems.append(('labels already in %s' % TABLE, clash[:20]))
+    for u in problems[:20]:
+        print("   PROBLEM", u)
+    if sample:
+        summary['sample_check'] = sample_check(small, hnf, rows, sample)
+        if summary['sample_check'] and summary['sample_check']['disagreements']:
+            problems.append(('sample check disagreements', summary['sample_check']['disagreements'][:20]))
+
+    # what would be inserted
+    loaded = [f for f in targets if f['hecke_orbit_code'] in per]
+    print("would insert %d rows for %d orbits:" % (len(rows), len(loaded)))
+    rpw = Counter((r['family'], tuple(r['weight']), r['exact']) for r in rows)
+    for (fam, wt, ex), v in sorted(rpw.items()):
+        print("   %s %s %s: %d rows" % (fam, list(wt), 'exact' if ex else 'balls', v))
+    for f in loaded[:show]:
+        print("   %-28s code %-12d dim %-3d %s" % (f['label'], f['hecke_orbit_code'], f['dim'],
+                                                  'exact' if f['dim'] <= MAX_RING_DEGREE else 'balls'))
+    if len(loaded) > show:
+        print("   ... and %d more orbits" % (len(loaded) - show))
+    if rows:
+        r = rows[0]
+        print("   first row: %s" % {c: (v[:3] + ['...'] if isinstance(v, list) and len(v) > 3 else v) for c, v in r.items()})
+    summary.update({'targets': len(targets), 'orbits_with_rows': len(loaded), 'rows': len(rows), 'exact_rows': nexact,
+                    'ball_rows': len(B['rows']), 'without_rows': without, 'problems': problems,
+                    'unmatched_run_orbits': B['unmatched'], 'without_root': B['notes'], 'duplicates': B['dups'],
+                    'max_error_bound': B['maxerr'], 'orbits': [f['label'] for f in loaded],
+                    'rows_by_weight': {'%s %s %s' % k_: v for k_, v in sorted(rpw.items())}})
+    col_type = generate_column_types()
+    write_datafile(base + '_hecke_cc.txt', rows, col_type)
+    with open(base + '_summary.json', 'w') as F:
+        json.dump(summary, F, indent=1, default=str)
+    print("wrote %s_hecke_cc.txt (%d rows) and %s_summary.json" % (base, len(rows), base))
+    if not apply:
+        print("dry run: nothing written to the database; pass --apply to insert the rows")
+        return summary
+
+    # write
+    if problems:
+        raise AppendError("not writing: %d problems" % len(problems))
+    if strict and (not_found or without):
+        raise AppendError("not writing (--strict): %d labels not found, %d orbits without rows" % (len(not_found), len(without)))
+    if not rows:
+        print("nothing to insert")
+        return summary
+    tcodes = sorted(per)
+    before = _state(db)
+    if _count(db, 'hecke_orbit_code = ANY(%s)', [tcodes]):
+        raise AppendError("rows for the target orbits appeared in %s since the check; nothing done" % TABLE)
+    print("%s before: %d rows, max id %d, %d indexes" % (TABLE, before['rows'], before['max_id'], len(before['indexes'])))
+    db[TABLE].copy_from(base + '_hecke_cc.txt', resort=False, reindex=False, restat=False)
+
+    # read back
+    after = _state(db)
+    n = len(rows)
+    old_rows = _count(db, 'id <= %s', [before['max_id']])
+    new_rows = _count(db, 'id > %s', [before['max_id']])
+    new_ours = _count(db, 'id > %s AND hecke_orbit_code = ANY(%s)', [before['max_id'], tcodes])
+    new_labels = db._execute(SQL('SELECT COUNT(DISTINCT label) FROM smf_hecke_cc WHERE id > %s'), [before['max_id']]).fetchone()[0]
+    got = dict(db._execute(SQL('SELECT hecke_orbit_code, COUNT(*) FROM smf_hecke_cc WHERE hecke_orbit_code = ANY(%s) '
+                               'GROUP BY hecke_orbit_code'), [tcodes]).fetchall())
+    checks = {'total = before + inserted': after['rows'] == before['rows'] + n,
+              'existing rows kept (id <= old max id)': old_rows == before['rows'],
+              'existing rows unchanged (fingerprint)': _fingerprint(db, before['max_id']) == before['fingerprint'],
+              'new rows are the target orbits': new_rows == n and new_ours == n,
+              'new labels distinct': new_labels == n,
+              'rows per orbit = dim': all(got.get(c) == by_code[c]['dim'] for c in tcodes) and len(got) == len(tcodes),
+              'indexes unchanged': after['indexes'] == before['indexes']}
+    for c, ok in checks.items():
+        print("   %s %s" % ('OK  ' if ok else 'FAIL', c))
+    print("%s after: %d rows (+%d), %d orbits added" % (TABLE, after['rows'], after['rows'] - before['rows'], len(got)))
+    if not all(checks.values()):
+        raise AppendError("read-back failed; the new rows are those with id > %d" % before['max_id'])
+    return summary
+
+
+def _count_in(db, table, codes):
+    from psycopg.sql import SQL, Identifier
+    return db._execute(SQL('SELECT COUNT(*) FROM {} WHERE hecke_orbit_code = ANY(%s)').format(Identifier(table)), [codes]).fetchone()[0]
+
+
+# ------------------------------------------------------------------ fix-error-bounds
+def fix_error_bounds(balls, datafile=None, apply=False, expect_host=None):
+    """Recompute error_bound of the stored ball rows (exact false) of smf_hecke_cc: for each orbit, the
+    largest over its stored doubles d (lambda_p_normalized, lambda_p_square_normalized; not the root) of
+    a bound for |x - d|, x in the omf5 ball of d (the runs of balls, matched as build does).  Only
+    error_bound changes (update_from_file in place, keyed by id)."""
+    sage_imports()
+    from lmfdb import db
+    from psycopg.sql import SQL
+    base = datafile or 'smf_hecke_cc_error_bounds'
+    user, addr = db._execute(SQL('SELECT current_user, inet_server_addr()')).fetchone()
+    host = db.conn.info.host
+    print("connected to host %s (%s) as %s" % (host, addr, user))
+    if apply and expect_host is None:
+        expect_host = 'grace'
+    if expect_host and host != expect_host:
+        raise AppendError("connected to %s, expected %s" % (host, expect_host))
+    cols = ['id', 'label', 'hecke_orbit_code', 'embedding_index', 'embedding_root_real', 'embedding_root_imag',
+            'lambda_p_normalized', 'lambda_p_square_normalized', 'error_bound']
+    stored = defaultdict(list)
+    for r in db._execute(SQL('SELECT ' + ', '.join(cols) + ' FROM smf_hecke_cc WHERE NOT exact')):
+        stored[r[2]].append(dict(zip(cols, r)))
+    nrows = sum(len(v) for v in stored.values())
+    total_false = db._execute(SQL('SELECT COUNT(*) FROM smf_hecke_cc WHERE NOT exact')).fetchone()[0]
+    print("%d rows with exact false (%d orbits); COUNT(*) %d" % (nrows, len(stored), total_false))
+    forms = list(db.smf_newforms.search({'hecke_orbit_code': {'$in': sorted(stored)}}, NF_COLS))
+    by_code = {f['hecke_orbit_code']: f for f in forms}
+    keys = set((f['level'], f['weight'][0], f['weight'][1], f['dim']) for f in forms)
+    B = ball_part(read_balls(balls, keys), forms, by_code)
+    print("omf5 runs: %d orbits matched, %d problems" % (len(B['balls']), len(B['problems'])))
+
+    def bound(rows, run):
+        """the bound for the stored rows from the balls of one run; None if they do not fit"""
+        e, mid = 0.0, True
+        for r in rows:
+            root, nv, nv2 = run[r['embedding_index'] - 1]
+            pairs = [(nv.get(p), v) for p, v in zip(PRIMES, r['lambda_p_normalized'])] + \
+                    [(nv2.get(p), v) for p, v in zip(SQ_PRIMES, r['lambda_p_square_normalized'] or [])] + \
+                    [(root, [r['embedding_root_real'], r['embedding_root_imag']])]
+            for x, v in pairs:
+                if v is None or v[0] is None:
+                    if x is not None and v is not None:
+                        return None, False
+                    continue
+                if x is None or v[1] != 0.0:
+                    return None, False
+                d = float(v[0])
+                if not x.contains_exact(x.parent()(d)) and abs(d - float(x.mid())) > 1e-12 * max(1.0, abs(d)):
+                    return None, False
+                mid = mid and d == float(x.mid())
+                if x is not root:           # error_bound is for the eigenvalues only
+                    e = max(e, double_error(x, d))
+        return e, mid
+
+    new, problems, notmid, olds = {}, list(B['problems']), [], []
+    for code, rows in sorted(stored.items()):
+        f = by_code.get(code)
+        runs = B['balls'].get(code)
+        if f is None or not runs:
+            problems.append((f['label'] if f else code, 'no omf5 run'))
+            continue
+        if sorted(r['embedding_index'] for r in rows) != list(range(1, len(runs[0]) + 1)):
+            problems.append((f['label'], 'embedding indices'))
+            continue
+        got = [bound(rows, run) for run in runs]
+        ok = [g for g in got if g[0] is not None]
+        if not ok:
+            problems.append((f['label'], 'the stored values do not fit the balls of any run'))
+            continue
+        exact_mid = [g for g in ok if g[1]]
+        if not exact_mid:
+            notmid.append(f['label'])
+        e = min(g[0] for g in (exact_mid or ok))    # every run containing the true values gives a bound
+        olds.append(max(r['error_bound'] or 0.0 for r in rows))
+        for r in rows:
+            new[r['id']] = (r['label'], r['error_bound'], e)
+    vals = sorted(set(v[2] for v in new.values()))
+    print("orbits fixed: %d of %d (%d rows); problems %d; orbits whose stored doubles are not float(mid) of a run: %d"
+          % (len(set(v[0].rsplit('.', 2)[0] for v in new.values())), len(stored), len(new), len(problems), len(notmid)))
+    if olds:
+        print("old error_bound: max %.3g; new error_bound: min %.3g, max %.3g; rows where new < old: %d"
+              % (max(olds), vals[0], vals[-1], sum(1 for v in new.values() if v[1] is not None and v[2] < v[1])))
+    for u in problems[:20]:
+        print("   PROBLEM", u)
+    for i in list(new)[:5]:
+        print("   %s: %r -> %r" % new[i])
+    # the old values (id|label|error_bound), never overwritten: a later run, e.g. a dry run after
+    # --apply, would otherwise replace the only undo record of the in-place update
+    backup = base + time.strftime('_backup_%Y%m%d_%H%M%S.txt')
+    with open(backup, 'x') as F:
+        F.write('id|label|error_bound\nbigint|text|double precision\n\n')
+        for rows in stored.values():
+            for r in sorted(rows, key=lambda r: r['id']):
+                F.write('%d|%s|%s\n' % (r['id'], r['label'], '\\N' if r['error_bound'] is None else repr(r['error_bound'])))
+    print("wrote %s (id, label, old error_bound of %d rows)" % (backup, nrows))
+    with open(base + '_update.txt', 'w') as F:
+        F.write('id|error_bound\nbigint|double precision\n\n')
+        for i in sorted(new):
+            F.write('%d|%r\n' % (i, new[i][2]))
+    # read back the file
+    back = {}
+    with open(base + '_update.txt') as F:
+        for line in list(F)[3:]:
+            i, v = line.rstrip('\n').split('|')
+            back[int(i)] = float(v)
+    fileok = back == {i: v[2] for i, v in new.items()}
+    print("wrote %s_update.txt (%d rows); read back: %s" % (base, len(back), 'OK' if fileok else 'MISMATCH'))
+    summary = {'rows': len(new), 'orbits': len(stored), 'problems': problems, 'not_mid': notmid,
+               'old_max': max(olds) if olds else None, 'new_min': vals[0] if vals else None, 'new_max': vals[-1] if vals else None}
+    with open(base + '_summary.json', 'w') as F:
+        json.dump(summary, F, indent=1, default=str)
+    if not apply:
+        print("dry run: nothing written to the database; pass --apply to update error_bound")
+        return summary
+    if problems or not fileok or len(new) != total_false:
+        raise AppendError("not writing: %d problems, %d of %d rows" % (len(problems), len(new), total_false))
+    before = db._execute(SQL('SELECT COUNT(*), COUNT(*) FILTER (WHERE exact AND error_bound IS NULL) FROM smf_hecke_cc')).fetchone()
+    sum_before = _other_columns_checksum(db)
+    db[TABLE].update_from_file(base + '_update.txt', 'id', inplace=True, reindex=False, restat=False)
+    # read back
+    cur = dict(db._execute(SQL('SELECT id, error_bound FROM smf_hecke_cc WHERE NOT exact')).fetchall())
+    after = db._execute(SQL('SELECT COUNT(*), COUNT(*) FILTER (WHERE exact AND error_bound IS NULL) FROM smf_hecke_cc')).fetchone()
+    sum_after = _other_columns_checksum(db)
+    bad = [i for i, v in new.items() if cur.get(i) != v[2]]
+    checks = {'rows unchanged in number': after[0] == before[0], 'exact rows still NULL': after[1] == before[1],
+              'every ball row has the new error_bound': not bad and len(cur) == len(new),
+              'every other column unchanged (checksum of the rows without error_bound)': sum_after == sum_before}
+    for c, ok in checks.items():
+        print("   %s %s" % ('OK  ' if ok else 'FAIL', c))
+    if not all(checks.values()):
+        raise AppendError("read-back failed: %d rows differ; backup %s" % (len(bad), backup))
+    desc = generate_column_desc()
+    for c in ['error_bound', 'embedding_root_real', 'embedding_root_imag']:
+        db[TABLE].column_description(c, desc[c])
+    print("column descriptions of error_bound, embedding_root_real/imag updated")
+    return summary
+
+
+def _other_columns_checksum(db):
+    """(count, sum of hashtext) over the rows of smf_hecke_cc of all their columns but error_bound."""
+    from psycopg.sql import SQL, Identifier
+    cols = [c for c in ['id'] + list(generate_column_types()) if c != 'error_bound']
+    q = SQL('SELECT COUNT(*), SUM(hashtext(ROW({}, {})::text)::bigint) FROM {}').format(
+        SQL(', ').join(Identifier(c) for c in cols[:1]), SQL(', ').join(Identifier(c) for c in cols[1:]), Identifier(TABLE))
+    n, h = db._execute(q).fetchone()
+    return n, int(h)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest='cmd', required=True)
@@ -547,8 +1024,40 @@ if __name__ == '__main__':
     b.add_argument('--sample', type=int, default=60, help='orbits checked against WebNewform._embeddings')
     b.add_argument('--limit', type=int, help='only the first LIMIT orbits of degree <= 20 (testing)')
     b.add_argument('--apply', action='store_true', help='create the table and write the rows')
+    a = sub.add_parser('append')
+    a.add_argument('--labels', nargs='+', help='labels of newform orbits')
+    a.add_argument('--label-file', help='file of labels (one per line, or a json list)')
+    a.add_argument('--query', help='json query on smf_newforms, e.g. \'{"weight": [2, 0]}\' (AND with the labels)')
+    a.add_argument('--all', action='store_true', dest='all_forms', help='every orbit of smf_newforms')
+    a.add_argument('--balls', nargs='*', default=[], help='json lines files written by extract (degree > 20)')
+    a.add_argument('--datafile', help='prefix of the output files (default ./smf_hecke_cc_append)')
+    a.add_argument('--sample', type=int, default=60, help='orbits checked against WebNewform._embeddings')
+    a.add_argument('--strict', action='store_true',
+                   help='an orbit that already has rows is an error (default: reported and skipped); with --apply, '
+                        'so are labels not found and orbits that get no rows')
+    a.add_argument('--newforms-json', help='dry run on staged smf_newforms rows (json list) instead of smf_newforms')
+    a.add_argument('--hecke-nf-json', help='dry run on staged smf_hecke_nf rows (json list) instead of smf_hecke_nf')
+    a.add_argument('--expect-host', help='refuse unless the db host is this (default with --apply: grace)')
+    a.add_argument('--show', type=int, default=200, help='orbits listed in the output')
+    a.add_argument('--apply', action='store_true', help='insert the rows')
+    x = sub.add_parser('fix-error-bounds')
+    x.add_argument('--balls', nargs='+', required=True, help='json lines files written by extract (those of the build)')
+    x.add_argument('--datafile', help='prefix of the output files (default ./smf_hecke_cc_error_bounds)')
+    x.add_argument('--expect-host', help='refuse unless the db host is this (default with --apply: grace)')
+    x.add_argument('--apply', action='store_true', help='update error_bound')
     args = parser.parse_args()
     if args.cmd == 'extract':
         extract(args.out, args.dirs)
-    else:
+    elif args.cmd == 'build':
         build(args.balls, args.datafile, args.sample, args.apply, args.limit)
+    elif args.cmd == 'fix-error-bounds':
+        try:
+            fix_error_bounds(args.balls, args.datafile, args.apply, args.expect_host)
+        except AppendError as err:
+            raise SystemExit("fix-error-bounds: %s" % err)
+    else:
+        try:
+            append(args.labels, args.label_file, args.query, args.all_forms, args.balls, args.datafile, args.sample,
+                   args.apply, args.strict, args.newforms_json, args.hecke_nf_json, args.expect_host, args.show)
+        except AppendError as err:
+            raise SystemExit("append: %s" % err)
