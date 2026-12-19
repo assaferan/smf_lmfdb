@@ -37,6 +37,7 @@ a (j + 1) x d array; smf_qexp_coeffs.coeff is numeric[] of any dimension, and sc
 Writes PREFIX.json in the format of qexp_batch (levels, reduction, coeffs, hecke_nf), for load_qexp.
 """
 import json
+import time
 import os
 import sys
 from collections import Counter, defaultdict
@@ -47,6 +48,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qexp_classes import reduce_signed_fast, class_transform, act  # noqa: E402
 from qexp_from_eigenforms import NUMERIC_MAX  # noqa: E402
 import qexp_from_eigenforms as Q  # noqa: E402
+from cypari2.handle_error import PariError  # noqa: E402
+from cysignals.alarm import AlarmInterrupt  # noqa: E402
 from sage.all import QQ, ZZ, Matrix, vector, NumberField, PolynomialRing, lcm, gcd, prime_range  # noqa: E402
 
 
@@ -114,7 +117,11 @@ def main(prefix, files, replace=False):
         st = {'level': N, 'weight': [k, j], 'db_newforms': len(forms), 'orbits': len(os_), 'missing': missing, 'no_hecke_nf': no_nf,
               'duplicates': dup, 'precs': precs,
               'not_unit_content': [[o['label'], o['info'].get('multiplier_index'), o['info'].get('ideal_index')]
-                                   for o in os_ if o['info']['content_index'] != 1]}
+                                   for o in os_ if o['info']['content_index'] != 1],
+              # for the loader and the site: normalizations that rest on GRH (class group and units
+              # by bnfinit, not certified), and those that fell back to the rational scaling
+              'grh_conditional': [o['label'] for o in os_ if o['info'].get('conditional') == 'GRH'],
+              'rational_only': [[o['label'], o['info'].get('reason')] for o in os_ if o['info'].get('normalization') == 'rational']}
         if len(forms) == len(no_nf):
             st['status'] = 'no db newforms with smf_hecke_nf'
         elif missing or dup or len(precs) != 1:
@@ -210,7 +217,9 @@ def main(prefix, files, replace=False):
                 hecke_nf.append({'label': h['label'], 'qexp_prec': int(lsum.get('truncated_to_prec', prec)), 'qexp_order_index': None if i.get('normalization') == 'rational' else int(i.get('multiplier_index', 1)),
                                  'qexp_order_numerators': [[int(x) for x in v] for v in nums],
                                  'qexp_order_denominators': [int(x) for x in dens],
-                                 'qexp_ideal_index': None if i.get('normalization') == 'rational' else int(i.get('ideal_index', 1)), 'qexp_ideal': i.get('ideal')})
+                                 'qexp_ideal_index': None if i.get('normalization') == 'rational' else int(i.get('ideal_index', 1)), 'qexp_ideal': i.get('ideal'),
+                                 'qexp_normalization': Q.qexp_normalization(i, len(h['field_poly']) - 1),
+                                 'hecke_orbit_code': int(o['hecke_orbit_code'])})
     json.dump({'spaces': status, 'levels': summary}, open(prefix + '_spaces.json', 'w'), indent=1)
     json.dump({'levels': summary, 'reduction': red_lines, 'coeffs': coeff_lines, 'hecke_nf': hecke_nf}, open(prefix + '.json', 'w'))
     print(json.dumps(Counter(s['status'] for s in status)))
@@ -287,12 +296,15 @@ def hecke_matrix(q, forms, N, k):
 def match(N, k, K, lam):
     hits = []
     deg = 1 if K is QQ else K.degree()
-    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.%d.a' % (N, k, J), 'dim': deg}, ['label', 'hecke_orbit_code']):
+    for f in db.smf_newforms.search({'space_label': '2.K.%d.%d.%d.a' % (N, k, J), 'dim': deg}, ['label', 'hecke_orbit_code', 'field_disc_factorization']):
         h = db.smf_hecke_nf.lucky({'hecke_orbit_code': f['hecke_orbit_code']})
         if h is None:
             continue
-        x = PolynomialRing(QQ, 'x')([QQ(c) for c in h['field_poly']])
-        Kd = QQ if x.degree() == 1 else NumberField(x, 'a')
+        # as qexp_from_eigenforms.normalize: the maximal order from the stored discriminant
+        # factorization (nfinit would factor the polynomial discriminant, which can take days:
+        # 2.K.87.4.2.a), and the class group and units under GRH within BNF_BUDGET (else the
+        # rational scaling); a plain NumberField would let Sage factor and certify instead
+        Kd = Q.hecke_field(h['field_poly'], f.get('field_disc_factorization'))
         B = Q.ring_basis(h, Kd)
         el = (lambda v: QQ(v[0])) if Kd is QQ else (lambda v: Kd(list(vector(QQ, v) * B)))
         Ps = prime_range(100)
@@ -318,13 +330,102 @@ def normalize_vec(d, K, f, h, Kd, B, s):
     order = {'multiplier_index': 1, 'order': None, 'generator_found': True, 'ideal_index': 1, 'ideal': None}
     co_rat = co
     try:
-        co, order = _normalize_vec_ideal(co, idx, Kd, B, Bi, first, order)
-    except (Q.BnfUnavailable, Q.UnitWalkTooLong) as e:
+        if getattr(Kd, '_qexp_rational_only', False):
+            raise Q.BnfUnavailable('the maximal order of the Hecke field is not known')
+        if ORBIT_BUDGET:
+            co, order = _ideal_in_child(co, idx, Kd, B, Bi, first, order)
+        else:
+            co, order = _normalize_vec_ideal(co, idx, Kd, B, Bi, first, order)
+            if hasattr(Kd, '_pari_bnf'):
+                # the class group and units were used: bnfinit without bnfcertify, so the
+                # normalization is conditional on GRH
+                order['conditional'] = 'GRH'
+    except (Q.BnfUnavailable, Q.UnitWalkTooLong, OrbitBudget, PariError, AlarmInterrupt) as e:
+        reason = str(e) if isinstance(e, (Q.BnfUnavailable, Q.UnitWalkTooLong, OrbitBudget)) else _fallback_reason(e)
+        if reason is None:
+            raise
         # as qexp_from_eigenforms.normalize: only the rational scaling (unique up to sign)
         co = co_rat
         order = {'multiplier_index': None, 'order': None, 'generator_found': None, 'ideal_index': None,
-                 'ideal': None, 'normalization': 'rational', 'reason': str(e)}
+                 'ideal': None, 'normalization': 'rational', 'reason': reason}
     return co, int(idx), order
+
+
+def _fallback_reason(e):
+    """Why the orbit falls back to the rational scaling after the exception e of the ideal
+    normalization, or None if e is a genuine error: the PARI stack ran out at its maximum size
+    (e_STACK), or a PARI step ran out of its own time (GENERATOR_TIMEOUT)."""
+    if isinstance(e, PariError) and e.errnum() == 17:
+        return 'PARI stack overflow: %s' % e
+    if isinstance(e, AlarmInterrupt):
+        return 'a PARI step (the generator, GENERATOR_TIMEOUT) ran out of time'
+    return None
+
+
+# QEXP_ORBIT_BUDGET seconds (0: none) for the whole ideal normalization of one orbit (nfinit, the
+# class group, the generator, the unit reduction): it runs in a forked child, killed when the budget
+# runs out, and the orbit falls back to the rational scaling.  PARI's own steps have their timeouts
+# (BNF_BUDGET, GENERATOR_TIMEOUT), but not all of them (famat_logs, compact_generator).
+ORBIT_BUDGET = int(os.environ.get('QEXP_ORBIT_BUDGET', '0'))
+
+
+class OrbitBudget(Exception):
+    """The ideal normalization of an orbit did not finish within QEXP_ORBIT_BUDGET seconds."""
+
+
+def _ideal_in_child(co, idx, Kd, B, Bi, first, order):
+    import multiprocessing as mp
+    ctx = mp.get_context('fork')
+    rd, wr = ctx.Pipe(duplex=False)
+
+    def child():
+        try:
+            c, o = _normalize_vec_ideal(co, idx, Kd, B, Bi, first, order)
+            if hasattr(Kd, '_pari_bnf'):
+                o['conditional'] = 'GRH'
+            o = dict(o)
+            if o.get('order'):
+                o['order'] = [[[int(x) for x in v] for v in o['order'][0]], [int(x) for x in o['order'][1]]]
+            if o.get('ideal'):
+                o['ideal'] = [[int(x) for x in v] for v in o['ideal']]
+            wr.send(('ok', {m: [int(x) for x in v] for m, v in c.items()}, o))
+        except (Q.BnfUnavailable, Q.UnitWalkTooLong) as e:
+            wr.send(('fallback', str(e), None))
+        except (PariError, AlarmInterrupt) as e:
+            reason = _fallback_reason(e)
+            wr.send(('fallback', reason, None) if reason else ('error', repr(e), None))
+        except BaseException as e:
+            wr.send(('error', repr(e), None))
+        finally:
+            wr.close()
+
+    p = ctx.Process(target=child)
+    t0 = time.time()
+    p.start()
+    wr.close()
+    if not rd.poll(ORBIT_BUDGET):
+        p.kill()
+        p.join()
+        msg = 'the ideal normalization did not finish within %d s' % ORBIT_BUDGET
+        # killed before the class group was saved: record it as BNF_BUDGET does, so that the
+        # later orbits over this field and the reruns decide the same way without bnfinit
+        fn = Q._bnf_file(Kd) if Kd is not QQ else None
+        if fn and not os.path.exists(fn) and not os.path.exists(fn + '.timeout'):
+            with open(fn + '.timeout', 'w') as fh:
+                fh.write(msg + ' (class group not saved)\n')
+        raise OrbitBudget(msg)
+    try:
+        status, a, b = rd.recv()
+    except EOFError:            # the child died without a word (killed, e.g. out of memory)
+        p.join()
+        raise OrbitBudget('the ideal normalization died (exit code %s)' % p.exitcode)
+    p.join()
+    print(json.dumps({'ideal normalization': status, 'seconds': round(time.time() - t0)}), flush=True)
+    if status == 'fallback':
+        raise Q.BnfUnavailable(a)
+    if status == 'error':
+        raise RuntimeError('ideal normalization failed: ' + a)
+    return {m: [ZZ(x) for x in v] for m, v in a.items()}, b
 
 
 def _normalize_vec_ideal(co, idx, Kd, B, Bi, first, order):
@@ -494,7 +595,7 @@ def eigen(outname, files):
                     'lambda': {str(p): str(v) for p, v in lam.items()}, 'usable_indices': used,
                     'nonzero': len(co), 'content_index': idx,
                     'max_abs': int(max(abs(x) for v in co.values() for x in v))}
-            info.update({a: b for a, b in order.items() if a in ('multiplier_index', 'generator_found', 'ideal_index', 'least_ideals', 'normalization', 'reason')})
+            info.update({a: b for a, b in order.items() if a in ('multiplier_index', 'generator_found', 'ideal_index', 'least_ideals', 'normalization', 'reason', 'conditional')})
             info['prec'] = P
             # for smf_hecke_nf: the basis of O' (None: O' = H) and the ideal J (None: principal), as in qexp_batch
             info['order'] = [[[int(x) for x in v] for v in order['order'][0]], [int(x) for x in order['order'][1]]] if order.get('order') else None

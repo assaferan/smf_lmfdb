@@ -27,6 +27,7 @@ def generate_column_types():
     col_type['weight'] = 'smallint[]'
     col_type['char_orbit_index'] = 'smallint'
     col_type['qexp'] = 'jsonb'
+    col_type['qexp_normalization'] = 'text'
     return col_type
 
 def generate_column_desc():
@@ -56,6 +57,8 @@ def generate_column_desc():
     col_desc['weight'] = 'Weight (k,j)'
     col_desc['char_orbit_index'] = 'ordinal i identifying the Galois orbit of the characterof this newform (base26 encoded in the newform label / character orbit label)'
     col_desc['qexp'] = 'a dictionary - keys are exponents, values are coefficients, for the q-expansion'
+    from smf_lmfdb.db_tables.add_qexp_normalization import DESC as QEXP_NORMALIZATION_DESC
+    col_desc['qexp_normalization'] = QEXP_NORMALIZATION_DESC
     return col_desc
     
 def create_table_smf_hecke_nf():

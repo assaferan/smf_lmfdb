@@ -22,6 +22,9 @@ load_qexp.sh.
    Hecke ring, unique up to sign): its Hecke field has no known maximal order
    (qexp_from_eigenforms.hecke_field).  Other rows are not touched (an
    earlier version reset qexp_ideal_index to 1 on every row; see the history of this file).
+   qexp_normalization ('unconditional', 'GRH' or 'rational'; qexp_from_eigenforms.qexp_normalization)
+   is written too once the column exists (add_qexp_normalization); a stage file written before
+   it has no value, which is then derived from the row (normalization_of).
 4. Read back: the coefficients of every inserted orbit and the qexp_* columns of every row of the
    file.  Any difference raises, so the exit code is nonzero.
 
@@ -29,6 +32,7 @@ load_qexp.sh.
 transaction: if a step fails, restore from the backup (and smf_hecke_nf from its _old table).
 """
 import json
+from collections import Counter
 import sys
 
 from lmfdb import db
@@ -36,6 +40,18 @@ from sage.all import QQ, ZZ, Matrix
 
 NUMERIC_MAX = 10**131072   # smf_qexp_coeffs.coeff is numeric[]
 QEXP_COLS = ['qexp_prec', 'qexp_order_index', 'qexp_order_numerators', 'qexp_order_denominators', 'qexp_ideal_index', 'qexp_ideal']
+NORM_COL = 'qexp_normalization'
+
+
+def normalization_of(r):
+    """qexp_normalization of a stage hecke_nf row: its own value, or for an older stage file the
+    same rule as qexp_from_eigenforms.qexp_normalization, from the row (qexp_ideal_index NULL: the
+    rational scaling; one order denominator: Hecke field Q)."""
+    if r.get(NORM_COL):
+        return r[NORM_COL]
+    if r['qexp_ideal_index'] is None:
+        return 'rational'
+    return 'unconditional' if len(r['qexp_order_denominators']) == 1 else 'GRH'
 
 
 def key(r):
@@ -82,6 +98,9 @@ def main(fname, dry, allow_replace=False):
     R, C, H = db.smf_qexp_reduction, db.smf_qexp_coeffs, db.smf_hecke_nf
     for col in QEXP_COLS:
         assert col in H.search_cols, "smf_hecke_nf has no column %s" % col
+    cols = QEXP_COLS + ([NORM_COL] if NORM_COL in H.search_cols else [])
+    if NORM_COL not in cols:
+        print("smf_hecke_nf has no column %s yet (add_qexp_normalization): not written" % NORM_COL, flush=True)
     assert all(abs(x) < NUMERIC_MAX for r in D['coeffs'] for v in coeff_rows(r['coeff']) for x in v), "numeric overflow"
     codes = sorted({r['hecke_orbit_code'] for r in D['coeffs']})
     in_db = [c for c in codes if C.exists({'hecke_orbit_code': c})]
@@ -117,12 +136,13 @@ def main(fname, dry, allow_replace=False):
           " new:", sorted(code_label[c] for c in fresh), " new levels:", levels, flush=True)
     print("not principal:", sorted((code_label[c], r['qexp_ideal_index']) for c, r in hnf.items() if r['qexp_ideal_index'] not in (1, None)), flush=True)
     print("rational normalization only:", sorted(code_label[c] for c, r in hnf.items() if r['qexp_ideal_index'] is None), flush=True)
+    print("qexp_normalization:", dict(Counter(normalization_of(r) for r in hnf.values())), flush=True)
     if dry:
         return
 
     # backup
     bk = {'coeffs': list(C.search({'hecke_orbit_code': {'$in': replace}}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])),
-          'hecke_nf': list(H.search({'qexp_prec': {'$exists': True}}, ['label', 'hecke_orbit_code'] + QEXP_COLS))}
+          'hecke_nf': list(H.search({'qexp_prec': {'$exists': True}}, ['label', 'hecke_orbit_code'] + cols))}
     json.dump(bk, open(fname.replace('.json', '_backup.json'), 'w'), default=int)
     print("backup:", len(bk['coeffs']), "coefficient rows,", len(bk['hecke_nf']), "hecke_nf rows", flush=True)
 
@@ -138,12 +158,13 @@ def main(fname, dry, allow_replace=False):
     # smf_hecke_nf: the file's rows only
     fn = fname.replace('.json', '_hecke_nf.txt')
     with open(fn, 'w') as f:
-        f.write("hecke_orbit_code|" + "|".join(QEXP_COLS) + "\n")
-        f.write("bigint|integer|integer|numeric[]|numeric[]|integer|numeric[]\n\n")
+        f.write("hecke_orbit_code|" + "|".join(cols) + "\n")
+        f.write("bigint|integer|integer|numeric[]|numeric[]|integer|numeric[]" + ("|text" if NORM_COL in cols else "") + "\n\n")
         for r in D['hecke_nf']:
             nul = lambda x: r'\N' if x is None else str(int(x))
-            f.write("%d|%d|%s|%s|%s|%s|%s\n" % (int(r['hecke_orbit_code']), r['qexp_prec'], nul(r['qexp_order_index']), arr(r['qexp_order_numerators']),
-                                                 arr(r['qexp_order_denominators']), nul(r['qexp_ideal_index']), arr(r['qexp_ideal']) if r['qexp_ideal'] else r'\N'))
+            f.write("%d|%d|%s|%s|%s|%s|%s" % (int(r['hecke_orbit_code']), r['qexp_prec'], nul(r['qexp_order_index']), arr(r['qexp_order_numerators']),
+                                               arr(r['qexp_order_denominators']), nul(r['qexp_ideal_index']), arr(r['qexp_ideal']) if r['qexp_ideal'] else r'\N')
+                    + ("|" + normalization_of(r) if NORM_COL in cols else "") + "\n")
     H.update_from_file(fn, label_col='hecke_orbit_code')
 
     # read back (the db omits null columns from a row: hence .get)
@@ -151,12 +172,13 @@ def main(fname, dry, allow_replace=False):
         new = {key(r): r['coeff'] for r in D['coeffs'] if r['hecke_orbit_code'] == c}
         got = {key(r): coeff_ints(r['coeff']) for r in C.search({'hecke_orbit_code': c}, ['hecke_orbit_code', 'qf_legendre', 'qf_tag', 'coeff'])}
         assert new == got, "orbit %s not read back" % code_label[c]
-    got = {int(r['hecke_orbit_code']): r for r in H.search({'hecke_orbit_code': {'$in': list(hnf)}}, ['hecke_orbit_code'] + QEXP_COLS)}
+    got = {int(r['hecke_orbit_code']): r for r in H.search({'hecke_orbit_code': {'$in': list(hnf)}}, ['hecke_orbit_code'] + cols)}
     bad = [l for l, r in hnf.items() if l not in got
            or [got[l].get(k) for k in ('qexp_prec', 'qexp_order_index', 'qexp_ideal_index')] != [r['qexp_prec'], r['qexp_order_index'], r['qexp_ideal_index']]
            or ints(got[l].get('qexp_order_numerators')) != r['qexp_order_numerators']
            or flat(got[l].get('qexp_order_denominators')) != r['qexp_order_denominators']
-           or ints(got[l].get('qexp_ideal')) != r['qexp_ideal']]
+           or ints(got[l].get('qexp_ideal')) != r['qexp_ideal']
+           or (NORM_COL in cols and got[l].get(NORM_COL) != normalization_of(r))]
     bad = [code_label[c] for c in bad]
     print("orbits read back:", len(replace + fresh), " hecke_nf rows read back:", len(hnf) - len(bad), "of", len(hnf), bad, flush=True)
     assert not bad, "smf_hecke_nf rows not read back: %s" % bad

@@ -34,7 +34,7 @@ from collections import Counter, defaultdict
 from lmfdb import db
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from qexp_from_eigenforms import process_file, classes, normalize, space_eigenforms, INT_MAX, NUMERIC_MAX  # noqa: E402
+from qexp_from_eigenforms import process_file, classes, normalize, space_eigenforms, qexp_normalization, INT_MAX, NUMERIC_MAX  # noqa: E402
 
 
 def one_file(outdir, fname):
@@ -213,7 +213,9 @@ def spaces(outdir, prefix, replace=False):
             hecke_nf.append({'label': h['label'], 'qexp_prec': int(level_prec.get(N, r['prec'])), 'qexp_order_index': opt(i.get('multiplier_index', 1)),
                              'qexp_order_numerators': [[int(x) for x in v] for v in nums],
                              'qexp_order_denominators': [int(x) for x in dens],
-                             'qexp_ideal_index': opt(i['ideal_index']), 'qexp_ideal': i['ideal']})
+                             'qexp_ideal_index': opt(i['ideal_index']), 'qexp_ideal': i['ideal'],
+                             'qexp_normalization': qexp_normalization(i, len(h['field_poly']) - 1),
+                             'hecke_orbit_code': int(r['hecke_orbit_code'])})
     red_lines = [r for r in red_lines if r['level'] not in bad_levels]
     lvl = {c: N for N, wts in by_level.items() for ok in wts.values() for c in (r['hecke_orbit_code'] for r in ok)}
     coeff_lines = [r for r in coeff_lines if lvl[r['hecke_orbit_code']] not in bad_levels]
