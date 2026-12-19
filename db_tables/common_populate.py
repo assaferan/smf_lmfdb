@@ -87,6 +87,21 @@ def number_by_type(forms):
     return out
 
 
+def old_numbering(rows, k, j):
+    """{current label: (label, hecke_orbit, hecke_orbit_code)} in the scheme before the type labels
+    (2.K.N.k.j.c.x, code without type bits), for newform rows of one space of weight (k, j): the
+    orbits of the space numbered together by (type_sort_key, aut_rep_type), so the numbering
+    depends only on the rows."""
+    fs = sorted(rows, key=lambda f: (type_sort_key(f), f['aut_rep_type']))
+    keys = [(type_sort_key(f), f['aut_rep_type']) for f in fs]
+    assert len(set(keys)) == len(keys), "%s: two orbits with the same type, dimension and traces" % rows[0]['space_label']
+    out = {}
+    for X, f in enumerate(fs, 1):
+        out[f['label']] = ('%s.%s' % (f['space_label'], base_26(X)), X,
+                           make_orbit_code(f['degree'], f['family'], f['level'], k, j, f['char_orbit_index'], X))
+    return out
+
+
 def base_26(index):
     res = index - 1
     letter = chr(ord('a') + (res % 26))
