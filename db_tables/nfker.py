@@ -16,8 +16,26 @@ vector of the kernel prove that the kernel over Kd is exactly that line; a kerne
 mod P proves it is 0.  Kernel dimensions > 1 (only reported, they decide nothing but the next
 prime to add) are the minimum over two primes: upper bounds, equal to the true ones but for
 finitely many P."""
+import functools
+import random
 import time
-from sage.all import QQ, ZZ, Matrix, pari, next_prime, lcm, randint
+from sage.all import QQ, ZZ, Matrix, pari, next_prime, lcm
+
+# The primes are chosen with a private generator, and PARI's random state (factormod uses it) is
+# restored on exit: the caller's later computations (bnfinit, unit searches) draw random numbers,
+# and their results (a normalization) must not depend on whether this module ran.
+_RNG = random.Random(20261218)
+
+
+def _keep_pari_rand(f):
+    @functools.wraps(f)
+    def g(*a, **kw):
+        st = pari.getrand()
+        try:
+            return f(*a, **kw)
+        finally:
+            pari.setrand(st)
+    return g
 
 _GP = pari(" ".join("""(Z0s, Z1s, cs, mus, g, l, one) ->
   my(F = factormod(g, l), dims, res, d = poldegree(g), v, j0, out, j0s);
@@ -87,12 +105,13 @@ class Blocks:
             if lc % l:
                 yield l
 
+    @_keep_pari_rand
     def dim(self, tries=2):
         """The kernel dimension modulo primes of degree 1 (tries of them): the minimum."""
         Z0s, Z1s, cs, mus = self._args()
         gp = pari(self.g)
         best = None
-        ps = self._primes(2**61 + randint(0, 2**59))
+        ps = self._primes(2**61 + _RNG.randint(0, 2**59))
         got = 0
         while got < tries:
             l = next(ps)
@@ -117,6 +136,7 @@ class Blocks:
                     return False
         return True
 
+    @_keep_pari_rand
     def line(self, max_primes=100000, log=None):
         """The kernel line over Kd, as a vector normalized as Sage's echelonized kernel basis
         (first nonzero coordinate 1), or None if the kernel is 0.  Raises if it is not a line."""
@@ -127,7 +147,7 @@ class Blocks:
         X, L, j0, used, skipped = None, ZZ(1), None, 0, 0
         t0 = time.time()
         next_try = 2
-        for l in self._primes(2**62 + randint(0, 2**60)):
+        for l in self._primes(2**62 + _RNG.randint(0, 2**60)):
             if used >= max_primes:
                 raise RuntimeError("no reconstruction after %d primes" % used)
             r = _GP(Z0s, Z1s, cs, mus, gp, l, 0)
