@@ -59,8 +59,21 @@ from lmfdb import db
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fourier_tables import legendre_reduce  # noqa: E402
 from qexp_classes import P1N_lex_minimize, _gauss, reduce_signed_fast  # noqa: E402,F401
+import nfker  # noqa: E402
+import tpn  # noqa: E402
 
 CHECK_TAGS = os.environ.get('CHECK_TAGS') == '1'
+
+# Atkin-Lehner in odd weight (QEXP_ODD_AL=1): a(t[V^T] / p) = eps_p a(t) with the db sign, as in
+# even weight (det V = p > 0, so no (-1)^k enters).  Checked in weight 5 at the prime levels 101
+# and 131 (AL_N determined on the whole span, an involution, eigenspaces of dimensions 6 / 60
+# and 14 / 85 = the db orbits of sign +1 / -1) and on the eigenforms of 101, 109, 131, 181.
+# At p || N (202 = 2 * 101): with the db signs, T(3), T(5), T(7), AL_2, AL_101 and T(2) (its
+# missing classes read through AL_2) cut out a line, checked exactly; with both signs flipped the
+# same rows have kernel 0.
+# Off by default.  QEXP_TP2=1: also the rows T(p^2) f = lambda_p_square f at good p (tpn).
+ODD_AL = os.environ.get('QEXP_ODD_AL') == '1'
+TP2 = os.environ.get('QEXP_TP2') == '1'
 
 MAX_RING_DEGREE = 20      # as common_populate: orbits of larger degree have no smf_hecke_nf row, hence no coefficients
 INT_MAX = 2**63 - 1      # coefficients above this do not fit in bigint (reported as 'big')
@@ -257,7 +270,7 @@ def _plan(kind, p, N, k, prec, eps=None):
     """The operator as {box index m: {box index m0: c}}, (O f)(m) = sum c f(m0), at every m where
     it is determined.  Computed once per (kind, p, N, k, prec, eps) and applied to every expansion,
     so the images and their classes are not recomputed for each element of a basis."""
-    if k % 2:
+    if k % 2 and not ODD_AL:
         eps = None
     K = (kind, p, N, k, prec, eps)
     if K in _PLANS:
@@ -499,20 +512,72 @@ def eigenforms_from_db(N, k, prec, basis, diag, primes=(2, 3, 5, 7, 11, 13, 17, 
         B = ring_basis(h, Kd)
         el = (lambda v: QQ(v[0])) if Kd is QQ else (lambda v: Kd(list(vector(QQ, v) * B)))
         rows, dims, ker = [], [], None
+        # over a Hecke field of degree > 1 the kernel is computed modulo primes and checked
+        # exactly (nfker); over QQ as before
+        blk = None if Kd is QQ else nfker.Blocks(Kd)
+        nb = len(basis)
+        if ODD_AL and k % 2:
+            # f | AL_p = eps_p f at the p || N beyond the primes of the loop (no lambda_p needed)
+            for p in sorted(ZZ(N).prime_divisors()):
+                if p in primes or N % (p * p) == 0:
+                    continue
+                eps = dict(f.get('atkin_lehner_eigenvals') or []).get(p)
+                A = ALs(p) if eps is not None else None
+                if A and A[0]:
+                    S = sorted(A[0])
+                    R0 = Matrix(QQ, [[A[i][m] - eps * basis[i].get(m, 0) for i in range(nb)] for m in S])
+                    if blk is None:
+                        rows += [list(r) for r in R0.rows()]
+                    else:
+                        blk.add(1, 0, R0, Matrix(QQ, len(S), nb))
+                        rows.append(p)
         for p in good:
             lam = el(h['lambda_p'][P.index(p)])
             eps = dict(f.get('atkin_lehner_eigenvals') or []).get(p) if N % p == 0 else None
-            if eps is not None and k % 2 == 0:       # f | AL_p = eps f as well
+            if eps is not None and (k % 2 == 0 or ODD_AL):       # f | AL_p = eps f as well
                 A = ALs(p)
                 if A and A[0]:
-                    rows += [[A[i][m] - eps * basis[i].get(m, 0) for i in range(len(basis))] for m in sorted(A[0])]
+                    if blk is None:
+                        rows += [[A[i][m] - eps * basis[i].get(m, 0) for i in range(nb)] for m in sorted(A[0])]
+                    else:
+                        S = sorted(A[0])
+                        R0 = Matrix(QQ, [[A[i][m] - eps * basis[i].get(m, 0) for i in range(nb)] for m in S])
+                        blk.add(1, 0, R0, Matrix(QQ, len(S), nb))
+                        rows.append(p)
             T = Tp(p, eps)
             if T and T[0]:
                 S = sorted(T[0])
-                rows += [[T[i][m] - lam * basis[i].get(m, 0) for i in range(len(basis))] for m in S]
+                if blk is None:
+                    rows += [[T[i][m] - lam * basis[i].get(m, 0) for i in range(nb)] for m in S]
+                else:
+                    blk.add(1, lam, Matrix(QQ, [[T[i][m] for i in range(nb)] for m in S]),
+                            Matrix(QQ, [[basis[i].get(m, 0) for i in range(nb)] for m in S]))
+                    rows.append(p)
+            lsq = h.get('lambda_p_square') or []
+            if TP2 and N % p and P.index(p) < len(lsq) and lsq[P.index(p)] is not None:
+                T2 = [tpn.hecke_pe(p, 2, e, N, k, prec) for e in basis]
+                if T2 and T2[0]:
+                    S2 = sorted(T2[0])
+                    mu = el(lsq[P.index(p)])
+                    if blk is None:
+                        rows += [[T2[i][m] - mu * basis[i].get(m, 0) for i in range(nb)] for m in S2]
+                    else:
+                        blk.add(1, mu, Matrix(QQ, [[T2[i][m] for i in range(nb)] for m in S2]),
+                                Matrix(QQ, [[basis[i].get(m, 0) for i in range(nb)] for m in S2]))
+                        rows.append(p)
             if not rows:
                 continue
-            ker = Matrix(Kd, rows).right_kernel().basis()
+            if blk is None:
+                ker = Matrix(Kd, rows).right_kernel().basis()
+            else:
+                dm = blk.dim()
+                if dm > 1:
+                    ker = [None] * dm
+                else:
+                    info = {}
+                    v = blk.line(log=info) if dm == 1 else None
+                    ker = [] if v is None else [vector(Kd, v)]
+                    diag.setdefault('modular_kernel', {})[f['label']] = info
             dims.append([p, len(ker)])
             if len(ker) <= 1:
                 break
