@@ -49,6 +49,7 @@ from qexp_classes import reduce_signed_fast, class_transform, act  # noqa: E402
 from qexp_from_eigenforms import NUMERIC_MAX  # noqa: E402
 import qexp_from_eigenforms as Q  # noqa: E402
 from cypari2.handle_error import PariError  # noqa: E402
+from cysignals.alarm import AlarmInterrupt  # noqa: E402
 from sage.all import QQ, ZZ, Matrix, vector, NumberField, PolynomialRing, lcm, gcd, prime_range  # noqa: E402
 
 
@@ -339,12 +340,26 @@ def normalize_vec(d, K, f, h, Kd, B, s):
                 # the class group and units were used: bnfinit without bnfcertify, so the
                 # normalization is conditional on GRH
                 order['conditional'] = 'GRH'
-    except (Q.BnfUnavailable, Q.UnitWalkTooLong, OrbitBudget) as e:
+    except (Q.BnfUnavailable, Q.UnitWalkTooLong, OrbitBudget, PariError, AlarmInterrupt) as e:
+        reason = str(e) if isinstance(e, (Q.BnfUnavailable, Q.UnitWalkTooLong, OrbitBudget)) else _fallback_reason(e)
+        if reason is None:
+            raise
         # as qexp_from_eigenforms.normalize: only the rational scaling (unique up to sign)
         co = co_rat
         order = {'multiplier_index': None, 'order': None, 'generator_found': None, 'ideal_index': None,
-                 'ideal': None, 'normalization': 'rational', 'reason': str(e)}
+                 'ideal': None, 'normalization': 'rational', 'reason': reason}
     return co, int(idx), order
+
+
+def _fallback_reason(e):
+    """Why the orbit falls back to the rational scaling after the exception e of the ideal
+    normalization, or None if e is a genuine error: the PARI stack ran out at its maximum size
+    (e_STACK), or a PARI step ran out of its own time (GENERATOR_TIMEOUT)."""
+    if isinstance(e, PariError) and e.errnum() == 17:
+        return 'PARI stack overflow: %s' % e
+    if isinstance(e, AlarmInterrupt):
+        return 'a PARI step (the generator, GENERATOR_TIMEOUT) ran out of time'
+    return None
 
 
 # QEXP_ORBIT_BUDGET seconds (0: none) for the whole ideal normalization of one orbit (nfinit, the
@@ -376,11 +391,9 @@ def _ideal_in_child(co, idx, Kd, B, Bi, first, order):
             wr.send(('ok', {m: [int(x) for x in v] for m, v in c.items()}, o))
         except (Q.BnfUnavailable, Q.UnitWalkTooLong) as e:
             wr.send(('fallback', str(e), None))
-        except PariError as e:
-            if e.errnum() == 17:        # e_STACK: the PARI stack ran out (at its maximum size)
-                wr.send(('fallback', 'PARI stack overflow: %s' % e, None))
-            else:
-                wr.send(('error', repr(e), None))
+        except (PariError, AlarmInterrupt) as e:
+            reason = _fallback_reason(e)
+            wr.send(('fallback', reason, None) if reason else ('error', repr(e), None))
         except BaseException as e:
             wr.send(('error', repr(e), None))
         finally:
@@ -393,8 +406,19 @@ def _ideal_in_child(co, idx, Kd, B, Bi, first, order):
     if not rd.poll(ORBIT_BUDGET):
         p.kill()
         p.join()
-        raise OrbitBudget('the ideal normalization did not finish within %d s' % ORBIT_BUDGET)
-    status, a, b = rd.recv()
+        msg = 'the ideal normalization did not finish within %d s' % ORBIT_BUDGET
+        # killed before the class group was saved: record it as BNF_BUDGET does, so that the
+        # later orbits over this field and the reruns decide the same way without bnfinit
+        fn = Q._bnf_file(Kd) if Kd is not QQ else None
+        if fn and not os.path.exists(fn) and not os.path.exists(fn + '.timeout'):
+            with open(fn + '.timeout', 'w') as fh:
+                fh.write(msg + ' (class group not saved)\n')
+        raise OrbitBudget(msg)
+    try:
+        status, a, b = rd.recv()
+    except EOFError:            # the child died without a word (killed, e.g. out of memory)
+        p.join()
+        raise OrbitBudget('the ideal normalization died (exit code %s)' % p.exitcode)
     p.join()
     print(json.dumps({'ideal normalization': status, 'seconds': round(time.time() - t0)}), flush=True)
     if status == 'fallback':

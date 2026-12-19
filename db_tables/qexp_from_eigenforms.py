@@ -788,7 +788,9 @@ def _get_bnf(K, budget=None):
                 f.write(msg + '\n')
         raise BnfUnavailable(msg)
     if fn:
-        pari.writebin(fn, bnf)
+        tmp = '%s.tmp%d' % (fn, os.getpid())     # a run killed while writing leaves no truncated file
+        pari.writebin(tmp, bnf)
+        os.replace(tmp, fn)
     return bnf
 
 
