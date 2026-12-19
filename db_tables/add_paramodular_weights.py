@@ -13,20 +13,39 @@ and then the space gets what smf_newspaces_populate gives the spaces of (3, 0): 
 ALdims_G, ALdims_P, ALdims and the traces of the Hecke eigenvalues of each type
 (Hecke_Eigenvalues_Traces_paramodular).  Otherwise the level is skipped and listed.
 
-The orbits are numbered as for (3, 0): the G orbits by (dim, trace_lambda_p), then the
-Saito-Kurokawa lifts.  Every row gets multiplicity 1, as the stored paramodular rows.
-A level that already has stored forms (31 in weight (4, 0), 19 in (3, 2)) is left as it
-is, since its rows have data omf5_data does not (values at the bad primes, T(p^2) for
-p <= 29, q-expansions); its stored forms must be the regenerated ones (labels, types,
-dimensions and the traces of T(p) at the good primes).  The values at the primes
-dividing the level are not in omf5_data: they stay NULL, for add_bad_primes.py --weight.
+Labels.  By default the rows get the labels by type (common_populate.number_by_type,
+2.K.N.k.j.T.c.x).  With --old-labels they get the labels and codes of the scheme before the type
+labels (common_populate.old_numbering, 2.K.N.k.j.c.x, the code without type bits), as the rows
+stored before relabel_by_type: a load ahead of the relabel must use them, since relabel_by_type
+maps every stored row and refuses new codes equal to old ones.  PREFIX_label_map.json gives
+{type label: [old label, old code, type code]} for every orbit of each level that is loaded,
+with the label and code it has in the database after the load (kept, for a stored orbit).  Every row gets multiplicity 1,
+as the stored paramodular rows.
+
+Stored levels.  A level whose forms are all stored is left as it is ('already stored, checked'),
+since its rows have data omf5_data does not (values at the bad primes, T(p^2) for p <= 29,
+q-expansions).  The stored forms are matched with the regenerated ones by type, dimension and
+the traces of T(p) at the good primes p < 100 (labels are not compared, so that this works in
+both schemes); each stored form must match exactly one regenerated form.  The stored labels must
+be in the scheme asked for (old with --old-labels, by type without), or the level is skipped.
+A level with some of its forms stored is skipped, unless --complete: then only the missing
+orbits are added, numbered after the stored ones (after the largest stored hecke_orbit of the
+space with --old-labels, of the type otherwise), so that no stored row changes label, code or
+any column.  The space gets num_forms and the other columns below; in a list column a value
+the regenerated list lacks (NULL, such as the Saito-Kurokawa sums at p | N) keeps the stored
+value, and a level where a stored value differs from a regenerated one is skipped.  Every
+skipped level is listed with its reason; none raises.
+
+The values at the primes dividing the level are not in omf5_data: they stay NULL, for
+add_bad_primes.py --weight K,J --types P,G.
 
 The rows are written to PREFIX_newforms.json, PREFIX_hecke_nf.json and PREFIX_updates.json
-(the changes to stored rows and to the spaces), and the num_forms to PREFIX_num_forms.json.
+(the changes to stored rows and to the spaces), the num_forms to PREFIX_num_forms.json and the
+labels to PREFIX_label_map.json.
 
 Usage (from the lmfdb root, with write access to the db):
-    sage -python -m smf_lmfdb.db_tables.add_paramodular_weights --weight K,J [--datafile PREFIX] [N ...]            # dry run
-    sage -python -m smf_lmfdb.db_tables.add_paramodular_weights --weight K,J [--datafile PREFIX] [N ...] --apply
+    sage -python -m smf_lmfdb.db_tables.add_paramodular_weights --weight K,J [--old-labels] [--complete] [--datafile PREFIX] [N ...]   # dry run
+    sage -python -m smf_lmfdb.db_tables.add_paramodular_weights --weight K,J [--old-labels] [--complete] [--datafile PREFIX] [N ...] --apply
 Without levels, every level of the weight's folder of omf5_data.
 
 After --apply, run fill_trace_tables.py, which adds the new forms to smf_hecke_traces and
@@ -38,7 +57,9 @@ import os
 import re
 
 from lmfdb import db
-from smf_lmfdb.db_tables.common_populate import common_entry_values, fill_nulls, MAX_RING_DEGREE, number_by_type
+from smf_lmfdb.db_tables.common_populate import (common_entry_values, fill_nulls, MAX_RING_DEGREE, number_by_type,
+                                                 old_numbering, type_sort_key, base_26, make_orbit_code,
+                                                 newform_label)
 from smf_lmfdb.db_tables.fix_sk_invalid_lifts import jsonable
 from smf_lmfdb.db_tables.add_level2_lifts import nulls
 from smf_lmfdb.db_tables import smf_newforms_populate, smf_hecke_nf_populate
@@ -73,7 +94,8 @@ def ring_basis(e):
 
 
 def level_rows(k, j, N):
-    """(smf_newforms rows, smf_hecke_nf rows) of the level, numbered as the populate code does."""
+    """(smf_newforms rows, smf_hecke_nf rows) of the level, with the populate code's labels (the
+    hecke_nf row of a newform has its label); label_level gives them their labels."""
     nf_types = db.smf_newforms.col_type
     hnf_types = db.smf_hecke_nf.col_type
     entry = common_entry_values(k, j, N, 'K')
@@ -114,13 +136,117 @@ def level_rows(k, j, N):
         f = rows[i - 1]
         assert r['label'] == f['label'] and r['field_poly'] == f['field_poly'], (N, i)
         hrows.append(r)
-    # the labels by type (common_populate.number_by_type), replacing the numbering in the order above
-    new = number_by_type([dict(f, weight=[k, j]) for f in rows])
-    for f in rows:
-        f['label'], f['hecke_orbit'], f['hecke_orbit_code'] = new[f['label']]
-    for r in hrows:
-        r['label'], _, r['hecke_orbit_code'] = new[r['label']]
     return rows, hrows
+
+
+def relabel(rows, hrows, mapping):
+    """Give the rows (and the hecke_nf rows of the same orbits) the labels of mapping
+    {populate label: (label, hecke_orbit, hecke_orbit_code)}; the rows not in it are dropped."""
+    rows = [f for f in rows if f['label'] in mapping]
+    hrows = [r for r in hrows if r['label'] in mapping]
+    for f in rows:
+        f['label'], f['hecke_orbit'], f['hecke_orbit_code'] = mapping[f['label']]
+    for r in hrows:
+        r['label'], _, r['hecke_orbit_code'] = mapping[r['label']]
+    return rows, hrows
+
+
+GOOD_PRIMES = prime_range(100)
+
+
+def label_scheme(label):
+    """'old' for 2.K.N.k.j.c.x, 'type' for 2.K.N.k.j.T.c.x."""
+    return {7: 'old', 8: 'type'}.get(len(label.split('.')))
+
+
+def match_stored(stored, rows, N):
+    """{stored label: index in rows} matching each stored form with the one regenerated form of its
+    type and dimension whose traces of T(p) at the good primes p < 100 are the stored ones (a NULL
+    regenerated trace matches anything, as at p | N), or (None, reason)."""
+    out = {}
+    for s in sorted(stored, key=lambda s: s['label']):
+        hits = [i for i, r in enumerate(rows)
+                if r['aut_rep_type'] == s['aut_rep_type'] and int(r['dim']) == int(s['dim'])
+                and all(i_p >= len(r['trace_lambda_p'] or []) or r['trace_lambda_p'][i_p] is None
+                        or (i_p < len(s['trace_lambda_p'] or []) and same(r['trace_lambda_p'][i_p], s['trace_lambda_p'][i_p]))
+                        for i_p, p in enumerate(GOOD_PRIMES) if N % p)]
+        if len(hits) != 1:
+            return None, '%s matches %d regenerated forms' % (s['label'], len(hits))
+        if hits[0] in out.values():
+            return None, '%s and another stored form match the same regenerated form' % s['label']
+        out[s['label']] = hits[0]
+    return out, None
+
+
+def completion_numbering(stored, missing, k, j, old_labels):
+    """{populate label: (label, hecke_orbit, hecke_orbit_code)} for the missing orbits of a partly
+    stored space, numbered after the stored ones so that no stored label or code changes: with
+    old_labels after the largest stored hecke_orbit of the space, in the order of old_numbering;
+    otherwise after the largest stored hecke_orbit of each type, in the order of number_by_type."""
+    out = {}
+    if old_labels:
+        X = max(int(s['hecke_orbit']) for s in stored)
+        for f in sorted(missing, key=lambda f: (type_sort_key(f), f['aut_rep_type'])):
+            X += 1
+            out[f['label']] = ('%s.%s' % (f['space_label'], base_26(X)), X,
+                               make_orbit_code(f['degree'], f['family'], f['level'], k, j, f['char_orbit_index'], X))
+    else:
+        for T in sorted({f['aut_rep_type'] for f in missing}):
+            X = max([int(s['hecke_orbit']) for s in stored if s['aut_rep_type'] == T] + [0])
+            for f in sorted((f for f in missing if f['aut_rep_type'] == T), key=type_sort_key):
+                X += 1
+                out[f['label']] = (newform_label(f['space_label'], T, X), X,
+                                   make_orbit_code(f['degree'], f['family'], f['level'], k, j, f['char_orbit_index'], X, T))
+    taken_labels = {s['label'] for s in stored}
+    taken_codes = {int(s['hecke_orbit_code']) for s in stored}
+    assert not any(v[0] in taken_labels or int(v[2]) in taken_codes for v in out.values()), \
+        "a new label or code is a stored one"
+    return out
+
+
+def level_label_map(rows, new, old, mapping, old_labels, matched=None, stored=()):
+    """{type label: [old label, old code, type code]} for the orbits of a level, as they are in the
+    database after the load: a stored orbit (matched: {stored label: index in rows}) with its stored
+    label and code, a new one with the label and code it is written with (mapping).  With
+    old_labels the type label and code are those number_by_type gives (new), which relabel_by_type
+    will give; without, the written ones are type labels, and the old ones come from old_numbering."""
+    by_index = {i: s for s in stored for lab, i in (matched or {}).items() if s['label'] == lab}
+    out = {}
+    for i, f in enumerate(rows):
+        t = f['label']
+        if i in by_index:
+            written = (by_index[i]['label'], int(by_index[i]['hecke_orbit_code']))
+        elif t in mapping:
+            written = (mapping[t][0], int(mapping[t][2]))
+        else:
+            continue
+        if old_labels:
+            out[new[t][0]] = [written[0], written[1], int(new[t][2])]
+        else:
+            out[written[0]] = [old[t][0], int(old[t][2]), written[1]]
+    return out
+
+
+def merge_space_lists(space_set, sp):
+    """space_set with, in each list column, the stored value kept where the regenerated one is NULL;
+    (None, reason) if a stored value differs from a regenerated one."""
+    out = dict(space_set)
+    for c, v in space_set.items():
+        old = sp.get(c)
+        if not (isinstance(v, list) and isinstance(old, list)):
+            continue
+        if len(v) != len(old):
+            return None, '%s: %d regenerated values, %d stored' % (c, len(v), len(old))
+        merged = []
+        for i, (x, y) in enumerate(zip(v, old)):
+            if x is None:
+                merged.append(y)
+            elif y is None or same(x, y):
+                merged.append(x)
+            else:
+                return None, '%s[%d]: regenerated %s, stored %s' % (c, i, x, y)
+        out[c] = merged
+    return out, None
 
 
 def same(a, b):
@@ -134,7 +260,7 @@ def same(a, b):
         return str(a) == str(b)
 
 
-def plan_level(k, j, N):
+def plan_level(k, j, N, old_labels=False, complete=False, label_map=None):
     label = '2.K.%d.%d.%d.a' % (N, k, j)
     sp = db.smf_newspaces.lucky({'label': label}, ['id'] + list(db.smf_newspaces.search_cols))
     if sp is None:
@@ -165,50 +291,71 @@ def plan_level(k, j, N):
     space_set = {c: nulls(v) for c, v in traces.items()}
     space_set.update({'num_forms': len(rows), 'ALdims_G': [int(x) for x in al_dims_G], 'ALdims_P': al_dims_P,
                       'ALdims': [int(x) + y for x, y in zip(al_dims_G, al_dims_P)]})
-    space_set = {c: v for c, v in space_set.items() if not same(v, sp.get(c))}
-    stored = {r['label']: r for r in db.smf_newforms.search({'space_label': label},
-                                                            ['id', 'label', 'aut_rep_type', 'dim', 'trace_lambda_p'])}
+    # the labels: by type, or the old scheme, and the map between them
+    new = number_by_type([dict(f, weight=[k, j]) for f in rows])
+    old = old_numbering(rows, k, j)
+    mapping = old if old_labels else new
+    stored = list(db.smf_newforms.search({'space_label': label},
+                                         ['id', 'label', 'aut_rep_type', 'dim', 'trace_lambda_p', 'hecke_orbit',
+                                          'hecke_orbit_code']))
     if stored:
-        by_label = {r['label']: r for r in rows}
-        for lab, s in stored.items():
-            r = by_label.get(lab)
-            assert r is not None, "%s: stored, but not regenerated" % lab
-            assert (s['aut_rep_type'], s['dim']) == (r['aut_rep_type'], r['dim']), lab
-            # the good primes only: at p | N the regenerated rows have NULL (G: not in omf5_data;
-            # P: SK_orbit_traces), the stored ones the Roberts-Schmidt values of add_bad_primes.py
-            assert all(t is None or same(t, u) for p, t, u in zip(prime_range(200), r['trace_lambda_p'], s['trace_lambda_p'])
-                       if N % p), \
-                "%s: the stored traces of T(p) at the good primes are not those of omf5_data" % lab
-        assert len(stored) == len(rows), "%s: %d stored forms, %d regenerated" % (label, len(stored), len(rows))
-        return None, 'already stored, checked'
-    new, new_h, updates = rows, hrows, []
+        want = 'old' if old_labels else 'type'
+        schemes = {label_scheme(r['label']) for r in stored}
+        if schemes != {want}:
+            return None, ('stored labels are in the scheme %s, not %s: run %s --old-labels'
+                          % ('/'.join(sorted(map(str, schemes))), want, 'with' if want == 'type' else 'without'))
+        matched, why = match_stored(stored, rows, N)
+        if matched is None:
+            return None, 'stored forms are not the regenerated ones: ' + why
+        if len(matched) == len(rows):
+            return None, 'already stored, checked'
+        if not complete:
+            return None, 'partly stored (%d of %d orbits): --complete adds the missing ones' % (len(matched), len(rows))
+        done = set(matched.values())
+        missing = [f for i, f in enumerate(rows) if i not in done]
+        mapping = completion_numbering(stored, missing, k, j, old_labels)
+        space_set, why = merge_space_lists(space_set, sp)
+        if space_set is None:
+            return None, 'stored space columns differ from the regenerated ones: ' + why
+    else:
+        matched = {}
+    # only for a level that is loaded: the labels and codes as written (or kept, for a stored orbit)
+    if label_map is not None:
+        label_map.update(level_label_map(rows, new, old, mapping, old_labels, matched, stored))
+    space_set = {c: v for c, v in space_set.items() if not same(v, sp.get(c))}
+    new_rows, new_h = relabel(rows, hrows, mapping)
+    updates = []
     if space_set:
         updates.append({'table': 'smf_newspaces', 'id': sp['id'], 'label': label, 'set': space_set})
-    return {'space': label, 'new': new, 'new_h': new_h, 'updates': updates, 'num_forms': len(rows),
-            'stored_num_forms': sp.get('num_forms'), 'dims': dims}, None
+    return {'space': label, 'new': new_rows, 'new_h': new_h, 'updates': updates, 'num_forms': len(rows),
+            'stored_num_forms': sp.get('num_forms'), 'dims': dims, 'stored': len(stored)}, None
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--weight', required=True, help='k,j')
     ap.add_argument('--datafile', default='smf_paramodular_weights')
+    ap.add_argument('--old-labels', action='store_true',
+                    help='the labels and codes before the type labels (a load ahead of relabel_by_type)')
+    ap.add_argument('--complete', action='store_true',
+                    help='at a partly stored level, add only the missing orbits')
     ap.add_argument('--apply', action='store_true')
     ap.add_argument('levels', nargs='*', type=int)
     a = ap.parse_args()
     k, j = map(int, a.weight.split(','))
     assert (k, j) != (3, 0) and weight_folder(k, j), "no omf5_data folder for the weight %s" % a.weight
     levels = a.levels or levels_of(k, j)
-    plans, skipped = [], {}
+    plans, skipped, label_map = [], {}, {}
     for N in levels:
-        plan, why = plan_level(k, j, N)
+        plan, why = plan_level(k, j, N, a.old_labels, a.complete, label_map)
         if plan is None:
             skipped[N] = why
             if why != 'no space':
                 print("level %d: %s" % (N, why if why.startswith('already') else 'SKIPPED, ' + why), flush=True)
             continue
         plans.append(plan)
-        print("%s: %d new forms (%d hecke_nf), dims %s, space columns %s, num_forms %s -> %d"
-              % (plan['space'], len(plan['new']), len(plan['new_h']), plan['dims'],
+        print("%s: %d new forms (%d hecke_nf, %d stored), dims %s, space columns %s, num_forms %s -> %d"
+              % (plan['space'], len(plan['new']), len(plan['new_h']), plan['stored'], plan['dims'],
                  sorted(c for u in plan['updates'] for c in u['set']), plan['stored_num_forms'], plan['num_forms']),
               flush=True)
     new = [r for p in plans for r in p['new']]
@@ -220,7 +367,9 @@ def main():
           % (k, j, len(plans), len(new), len(new_h), len(updates), len(num_forms),
              sum(1 for w in skipped.values() if w == 'no space'),
              sum(1 for w in skipped.values() if w not in ('no space', 'already stored, checked'))))
-    for name, data in (('newforms', new), ('hecke_nf', new_h), ('updates', updates), ('num_forms', num_forms)):
+    print("labels: %s" % ('old (before the type labels)' if a.old_labels else 'by type'))
+    for name, data in (('newforms', new), ('hecke_nf', new_h), ('updates', updates), ('num_forms', num_forms),
+                       ('label_map', label_map), ('skipped', skipped)):
         with open('%s_%s.json' % (a.datafile, name), 'w') as F:
             json.dump(jsonable(data), F)
     if not a.apply:

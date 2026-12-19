@@ -57,7 +57,7 @@ from sage.all import QQ, ZZ, divisors, factor, is_prime, is_squarefree, prime_di
 
 from smf_lmfdb.db_tables.common_populate import (common_entry_values, fill_nulls, MAX_RING_DEGREE, number_by_type,
                                                  make_orbit_code, entry_add_common_columns, make_space_label,
-                                                 type_sort_key, base_26)
+                                                 old_numbering as _old_numbering)
 from smf_lmfdb.db_tables.fix_sk_invalid_lifts import jsonable as _jsonable
 
 
@@ -203,17 +203,8 @@ def p_forms(N):
 
 
 def old_numbering(rows):
-    """{current label: (label, hecke_orbit, hecke_orbit_code)} in the scheme before the type labels
-    (2.K.N.k.j.c.x, code without type bits): the orbits of the space numbered together by
-    (type_sort_key, aut_rep_type), so the numbering depends only on the rows."""
-    fs = sorted(rows, key=lambda f: (type_sort_key(f), f['aut_rep_type']))
-    keys = [(type_sort_key(f), f['aut_rep_type']) for f in fs]
-    assert len(set(keys)) == len(keys), "%s: two orbits with the same type, dimension and traces" % rows[0]['space_label']
-    out = {}
-    for X, f in enumerate(fs, 1):
-        out[f['label']] = ('%s.%s' % (f['space_label'], base_26(X)), X,
-                           make_orbit_code(f['degree'], f['family'], f['level'], K_WT, J_WT, f['char_orbit_index'], X))
-    return out
+    """common_populate.old_numbering for the weight (2, 0)."""
+    return _old_numbering(rows, K_WT, J_WT)
 
 
 def level_rows(N, nf_types, hnf_types, old_labels=False, label_map=None):
