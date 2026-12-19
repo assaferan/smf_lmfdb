@@ -11,15 +11,29 @@ tr(S Y) is an integer for all of them, else 0.  T = [[C, B/2], [B/2, A]] for the
 read through the classes (_ref), so T(nu) f is determined at an index when every S with a nonzero
 weight has a class with a member in the box.  The arithmetic normalization nu^(2k-3) is that of
 hecke(); how it relates to smf_hecke_nf.lambda_p_square is checked on known eigenforms."""
-from sage.all import QQ, ZZ, Matrix
+from sage.all import QQ, ZZ, Matrix, lcm
 import qexp_from_eigenforms as Q
 
 _COSETS, _PLANS = {}, {}
 
 
 def _lattice_basis(D, nu):
-    """A Z-basis (rows, as (y11, 2 y12 -> no: y12, y22)) of {Y symmetric : Y D integral}, and its
-    index over Sym_2(Z); Y has denominators dividing nu."""
+    """A Z-basis (as (y11, y12, y22)) of {Y symmetric : Y D integral}, and its index over
+    Sym_2(Z).  Y = X D^-1 with X integral and X D^-1 symmetric: one linear condition on X."""
+    Di = D.inverse()
+    # (X Di)[0,1] - (X Di)[1,0] in the entries x00, x01, x10, x11 of X
+    c = [Di[0, 1], Di[1, 1], -Di[0, 0], -Di[1, 0]]
+    den = lcm([x.denominator() for x in c])
+    K = Matrix(ZZ, [[ZZ(den * x) for x in c]]).right_kernel().basis_matrix()
+    ys = []
+    for row in K.rows():
+        Y = Matrix(QQ, 2, 2, list(row)) * Di
+        ys.append((Y[0, 0], Y[0, 1], Y[1, 1]))
+    L = Matrix(QQ, ys)
+    return [tuple(r) for r in L.rows()], int(abs(1 / L.det()))
+
+
+def _lattice_basis_brute(D, nu):
     pts = []
     for y1 in range(nu):
         for y2 in range(nu):
