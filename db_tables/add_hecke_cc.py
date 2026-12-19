@@ -578,8 +578,8 @@ def cbs_embeddings(poly, vals, k, j):
     n = poly.degree()
     if pari(poly).polsturm() != n:
         raise ValueError("field_poly is not totally real")
-    ps = [ZZ(c) for c in pari(poly).polsym(2 * n - 2)]
-    ps[0] = ZZ(n)
+    ps = [QQ(c) for c in pari(poly).polsym(2 * n - 2)]      # rational if poly is not monic
+    ps[0] = QQ(n)
     Mi = Matrix(QQ, n, n, lambda a, b: ps[a + b]).inverse()        # Tr(x^i y) = sum_m y_m Tr(x^(i+m))
     R = PolynomialRing(QQ, 'x')
     ys = {q: R(list(Mi * vector(QQ, t))) for q, t in vals.items()}
@@ -653,7 +653,8 @@ def level1_part(datadir, forms):
                             break
                     for p in lam2:
                         s = sum(lam2[p])
-                        t = f['trace_lambda_p_square'][PRIMES.index(p)] if f.get('trace_lambda_p_square') else None
+                        ts = f.get('trace_lambda_p_square') or []
+                        t = ts[PRIMES.index(p)] if PRIMES.index(p) < len(ts) else None
                         if t is not None and (s.rad() + abs(s.mid() - s.mid().round()) >= 0.5 or ZZ(s.mid().round()) != ZZ(t)):
                             bad.append(('traces of T(p^2) differ', p))
                     for p in lam:
@@ -752,7 +753,8 @@ def build(balls, datafile, sample, apply, limit=None, level1_cbs=None):
     rows += L['rows']
     stats.update(L['stats'])
     problems = problems + L['problems']
-    matched = dict(matched, **{c: [] for c in L['matched']})
+    matched = dict(matched)
+    matched.update({c: [] for c in L['matched']})    # orbit codes are ints: not keywords
     summary['level1'] = {'loaded_newforms': sum(L['stats'].values()), 'rows': len(L['rows']), 'problems': L['problems'],
                          'max_error_bound': L['maxerr']}
     if level1_cbs:
