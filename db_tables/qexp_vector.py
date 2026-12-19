@@ -48,6 +48,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qexp_classes import reduce_signed_fast, class_transform, act  # noqa: E402
 from qexp_from_eigenforms import NUMERIC_MAX  # noqa: E402
 import qexp_from_eigenforms as Q  # noqa: E402
+from cypari2.handle_error import PariError  # noqa: E402
 from sage.all import QQ, ZZ, Matrix, vector, NumberField, PolynomialRing, lcm, gcd, prime_range  # noqa: E402
 
 
@@ -375,6 +376,11 @@ def _ideal_in_child(co, idx, Kd, B, Bi, first, order):
             wr.send(('ok', {m: [int(x) for x in v] for m, v in c.items()}, o))
         except (Q.BnfUnavailable, Q.UnitWalkTooLong) as e:
             wr.send(('fallback', str(e), None))
+        except PariError as e:
+            if e.errnum() == 17:        # e_STACK: the PARI stack ran out (at its maximum size)
+                wr.send(('fallback', 'PARI stack overflow: %s' % e, None))
+            else:
+                wr.send(('error', repr(e), None))
         except BaseException as e:
             wr.send(('error', repr(e), None))
         finally:
