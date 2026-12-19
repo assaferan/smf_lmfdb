@@ -215,7 +215,9 @@ def main(prefix, files, replace=False):
                 hecke_nf.append({'label': h['label'], 'qexp_prec': int(lsum.get('truncated_to_prec', prec)), 'qexp_order_index': None if i.get('normalization') == 'rational' else int(i.get('multiplier_index', 1)),
                                  'qexp_order_numerators': [[int(x) for x in v] for v in nums],
                                  'qexp_order_denominators': [int(x) for x in dens],
-                                 'qexp_ideal_index': None if i.get('normalization') == 'rational' else int(i.get('ideal_index', 1)), 'qexp_ideal': i.get('ideal')})
+                                 'qexp_ideal_index': None if i.get('normalization') == 'rational' else int(i.get('ideal_index', 1)), 'qexp_ideal': i.get('ideal'),
+                                 'qexp_normalization': Q.qexp_normalization(i, len(h['field_poly']) - 1),
+                                 'hecke_orbit_code': int(o['hecke_orbit_code'])})
     json.dump({'spaces': status, 'levels': summary}, open(prefix + '_spaces.json', 'w'), indent=1)
     json.dump({'levels': summary, 'reduction': red_lines, 'coeffs': coeff_lines, 'hecke_nf': hecke_nf}, open(prefix + '.json', 'w'))
     print(json.dumps(Counter(s['status'] for s in status)))

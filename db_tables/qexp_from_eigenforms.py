@@ -668,6 +668,18 @@ FACTOR_TIMEOUT = 600   # seconds for factoring what trial division leaves of a p
 BNF_BUDGET = int(os.environ.get('QEXP_BNF_BUDGET', 86400))
 
 
+def qexp_normalization(info, degree):
+    """The value of smf_hecke_nf.qexp_normalization for an orbit normalized with this info (normalize,
+    qexp_vector.normalize_vec) and Hecke field degree: 'rational' for the rational scaling only;
+    'unconditional' over Q; 'GRH' otherwise.  Over a field of degree > 1, the ideal normalization
+    always uses the unit group (unit_reduce, order_units) and, when the content ideal is not found
+    principal by a short element, the class group: both by PARI's bnfinit without bnfcertify
+    (hecke_field, _get_bnf), so the result assumes GRH."""
+    if info.get('normalization') == 'rational':
+        return 'rational'
+    return 'unconditional' if degree == 1 else 'GRH'
+
+
 class UnitWalkTooLong(Exception):
     """O_K^*/O'^* is too large to walk (unit_search, least_norm_ideals): the normalization falls
     back to the rational scaling, as when the class group is unavailable."""
