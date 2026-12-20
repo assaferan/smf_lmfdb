@@ -195,10 +195,18 @@ def Hecke_Eigenforms_paramodular(k,j,N):
             # field comes from omf5_data's hecke_evs_3_0/fields.json, which omf5_data's
             # verify_fields.py checks from a factorization of the discriminant of the Hecke ring
             assert r is not None, (N, orbit['field_poly'])
-            orbit['nf_label'] = db.nf_fields.lucky({'coeffs' : r['polredabs']}, 'label')
-            orbit['field_disc'] = ZZ(r['field_disc'])
-            orbit['field_disc_factorization'] = [[ZZ(p), e] for p, e in r['field_disc_factorization']]
-        if ('hecke_ring_index' in orbit) and (orbit['dim'] <= 20):
+            if r.get('hecke_ring_disc_factored') is False:
+                # disc(H) is not fully factored (a cofactor, possibly composite, is left): the
+                # field discriminant and polredabs are unknown, and the data file's
+                # hecke_ring_index is only a lower bound.  NULL, as add_level1_cbs.py does.
+                orbit.update({'nf_label': None, 'field_disc': None, 'field_disc_factorization': None,
+                              'is_polredabs': None, 'hecke_ring_index': None,
+                              'hecke_ring_index_factorization': None})
+            else:
+                orbit['nf_label'] = db.nf_fields.lucky({'coeffs' : r['polredabs']}, 'label')
+                orbit['field_disc'] = ZZ(r['field_disc'])
+                orbit['field_disc_factorization'] = [[ZZ(p), e] for p, e in r['field_disc_factorization']]
+        if ('hecke_ring_index' in orbit) and (orbit['dim'] <= 20) and orbit['hecke_ring_index'] is not None:
             orbit['hecke_ring_index_factorization'] = [list(fac) for fac in
                                                        factor(orbit['hecke_ring_index'])]
         orbit['hecke_ring_index_proved'] = False
