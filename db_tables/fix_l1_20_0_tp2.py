@@ -95,7 +95,7 @@ def match(forms, rows):
         cand = []
         for i, (F, vals) in enumerate(forms):
             ps = [p for p in PRIMES if p in vals]
-            if F.degree() == r['dim'] and [tr(vals[p], F) for p in ps] == r['trace_lambda_p'][:len(ps)]:
+            if F.degree() == r['dim'] and [tr(vals[p], F) for p in ps] == [r['trace_lambda_p'][PRIMES.index(p)] for p in ps]:
                 cand.append(i)
         assert len(cand) == 1, "%s matches %d eigenforms" % (r['label'], len(cand))
         assert cand[0] not in used, r['label']
@@ -192,7 +192,7 @@ def validate(forms, report):
             sq = [p for p in SQUARES if p * p in vals]
             # the computed T(p) and T_1(p^2) are the stored ones (F, Q, P: also at p^2)
             ps = [p for p in PRIMES if p in vals]
-            assert [tr(vals[p], F) for p in ps] == r['trace_lambda_p'][:len(ps)], r['label']
+            assert [tr(vals[p], F) for p in ps] == [r['trace_lambda_p'][PRIMES.index(p)] for p in ps], r['label']
             if r['aut_rep_type'] == 'G':
                 continue
             st = square_traces(F, vals, sq)
