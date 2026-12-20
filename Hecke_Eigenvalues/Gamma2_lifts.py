@@ -22,7 +22,13 @@ level-2 newforms with w_2 = +1 / -1.
   level-2 pairs of opposite signs in s[1^6] (1), of equal signs in s[2^3] (5),
   level-4 pairs in s[2,1^4] (5).
 
-In each space the sum of dim * multiplicity over each type is the stored new_*_dim.
+The multiplicities above are those outside the trivial representation s[6], so the level-1
+eigensystems (F; Q of h of level 1; P of f of level 1) are listed too, with 14, 44 and 14.
+They are not new: each level stores only its new eigenforms, and since cleanup_gamma2_level1
+a level-1 eigensystem is old at level 2 with multiplicity 45 (G, Q) or 15 (P, F)
+(Dimension_formulas/old_dims.py).  So the sum of dim * multiplicity over each type is the
+stored new_*_dim plus the level-1 part; add_gamma2_forms separates the level-1 eigensystems
+with gamma2_level1.match_level1 and checks both parts.
 
 Conventions: the eigenvalues at p = 2 are the formulas evaluated at the classical
 a_2, as in the rows stored before (Gamma[2] has no T(2), and the site does not show
