@@ -1,6 +1,11 @@
 """
 Correct the dimensions of the scalar-valued level-2 spaces (family P, weight (k, 0)).
 
+SUPERSEDED (applied 2026-12): its checks use the old rule old_* = the s[6] part.  Since the
+level-1 eigensystems moved to old (cleanup_gamma2_level1.py) the old part is 45 G + 15 P, 15 F + 45 Q
+(Dimension_formulas/old_dims.py), and smf_dims_degree_2_level_2 follows that, so the assertion
+against it below fails by design.  Do not rerun; see fix_s_p_new_dims.py.
+
 smf_dims_degree_2_level_2 sent j = 0 through the vector-valued formulas, whose
 generating series start at j = 2: Pick_j(0) reads L[j/2 - 1] = L[-1], the series
 of j = 50.  So the 18 spaces 2.P.2.k.0.a (3 <= k <= 20) store the dimensions of

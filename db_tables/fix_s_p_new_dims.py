@@ -40,7 +40,9 @@ Usage (from the lmfdb root; read-only on grace: ro_run.py):
     sage -python -m smf_lmfdb.db_tables.fix_s_p_new_dims [--datafile PREFIX]                      # dry run
     sage -python -m smf_lmfdb.db_tables.fix_s_p_new_dims [--datafile PREFIX] --apply [--parts S,P,S_k3]
 --apply requires the host grace, runs the same checks, writes each selected file with update_from_file
-(not in place: undo with db.smf_newspaces.reload_revert()), reads back every row and refreshes the stats.
+(not in place: each non-empty part makes its own backup table, so undo with one
+db.smf_newspaces.reload_revert() per part applied, most recent first), reads back every row and
+refreshes the stats.
 """
 import argparse
 import json
@@ -216,6 +218,8 @@ def main(datafile='fix_s_p_new_dims', apply=False, parts=('S', 'P')):
         return
     if 'S' in parts and 'S_k3' not in parts and plans['S_k3']:
         raise ValueError("S sets new_cusp_dim of weight (3, 0) from the corrected cusp_dim: apply S_k3 with it")
+    if 'S_k3' in parts and 'S' not in parts and plans['S']:
+        raise ValueError("S_k3 corrects cusp_dim of weight (3, 0), whose new/old dims are in S: apply S with it")
     for p in parts:
         if plans[p]:
             t.update_from_file('%s_%s.txt' % (datafile, p), label_col='label', restat=False)
