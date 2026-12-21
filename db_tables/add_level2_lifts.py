@@ -2,6 +2,13 @@
 Add the missing lifts to the spaces 2.P.2.k.j.a (Gamma[2], k >= 3), and give
 every lift its multiplicity (smf_newforms.multiplicity).
 
+SUPERSEDED by add_gamma2_forms.py: main() refuses to run.  It treats every eigensystem of
+Gamma2_lifts.eigensystems as new, including those of level 1 (F, Q of a level-1 h, P of a
+level-1 f), whereas each level stores only its new eigenforms: since cleanup_gamma2_level1.py
+the level-1 eigensystems are old, with multiplicity 45 (G, Q) or 15 (P, F)
+(Dimension_formulas/old_dims.py), and the dimension check below fails on every space with
+level-1 forms.  add_gamma2_forms.py still imports the row helpers of this module.
+
 Each space stored only the lifts of multiplicity 1 (the Yoshida lifts of level-2
 pairs of opposite signs) and the Saito-Kurokawa lifts of the level-2 forms with
 w_2 = +1, although its dimension columns count all of them.  The eigensystems,
@@ -169,6 +176,8 @@ def space_plan(s, stored, hnf, nf_cols, hnf_cols, refresh):
 
 
 def main(apply=False, datafile=None, spaces=None, refresh=()):
+    raise RuntimeError("add_level2_lifts is superseded by add_gamma2_forms (it would store level-1 "
+                       "eigensystems as new forms of level 2); see its docstring")
     base = datafile or "smf_level2_lifts"
     nf_cols = sorted(c for c in db.smf_newforms.search_cols if c != 'id') + ['id']
     has_mult = 'multiplicity' in db.smf_newforms.search_cols
