@@ -57,24 +57,37 @@ def smf_gamma0p_space(k,j,p):
     New means not coming from level 1 (as for Gamma[2]): the old part is 4 copies of each level 1
     eigensystem of type G or Q and 3 of each of type P or F (Dimension_formulas/old_dims.py).  The
     split of the new part by type (G, P, Y) is not known, so cusp_G_dim, new_cusp_G_dim, ... stay NULL.
-    The total and Eisenstein dimensions are known only for k >= 5.
+    The Eisenstein dimensions (gamma_0_p_eis_dims) hold for every k >= 3: for k >= 5 by Satake's
+    surjectivity of the Siegel Phi-operator, for k = 4 by Boecherer-Ibukiyama, Ann. Inst. Fourier 62
+    (2012), Thm 1.1, Cor. 1.2 (j = 0) and Thm 6.1 (j > 0), and for k = 3 they are 0 (Phi maps to
+    elliptic forms of odd weight 3 + j on a group containing -1; ibid., after Cor. 1.2).  For k >= 5
+    the total is Wakatsuki's formula; for k = 3, 4 it is cusp_dim plus the Eisenstein dimensions.
+    The cusp dimension for k = 3, 4 and j > 0 is Wakatsuki's formula outside its proved range k >= 5
+    (j = 0: Ibukiyama, Hashimoto); smf_gamma0p_dims_proved says which rows are proved.
     """
     entry = {}
     entry.update(common_entry_values(k,j,p,'S'))
     cusp = QQ(vector_valued_form_gamma_0_p_cusp_dim(p,k,j))
     assert cusp.is_integer() and cusp >= 0, (k, j, p, cusp)
     entry['cusp_dim'] = int(cusp)
+    assert k >= 3, (k, j, p)
+    entry['eis_F_dim'], entry['eis_Q_dim'] = [int(x) for x in gamma_0_p_eis_dims(p,k,j)]
     if k >= 5:
         entry['total_dim'] = int(vector_valued_form_gamma_0_p_mod_dim(p,k,j))
-        entry['eis_F_dim'], entry['eis_Q_dim'] = [int(x) for x in gamma_0_p_eis_dims(p,k,j)]
         entry['eis_dim'] = entry['total_dim'] - entry['cusp_dim']
         assert entry['eis_dim'] == entry['eis_F_dim'] + entry['eis_Q_dim'], (k, j, p)
+    else:
+        entry['eis_dim'] = entry['eis_F_dim'] + entry['eis_Q_dim']
+        entry['total_dim'] = entry['cusp_dim'] + entry['eis_dim']
     old = old_dims(smf_dims_degree_2_level_1(j,k,0), GAMMA0P_MULT)
-    if k < 5:
-        old = {c: d for c, d in old.items() if c.startswith('old_cusp')}
     entry.update(old)
     entry.update(new_dims(entry, old))
     return entry
+
+def smf_gamma0p_dims_proved(k,j):
+    """False where the dimensions of S_{k,j}(Gamma_0(p)) rest on a formula outside its proved range:
+    k = 3, 4 with j > 0 (Wakatsuki's cusp dimension is proved for k >= 5); None (proved) otherwise."""
+    return False if k < 5 and j > 0 else None
 
 def num_level_raise(M,N):
     ret = 1
