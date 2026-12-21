@@ -37,6 +37,11 @@ Usage (from the lmfdb root, with write access to the db):
     sage -python -m smf_lmfdb.db_tables.add_level2_weight2 [--datafile PREFIX] [--refresh COLS] [--old-labels]          # dry run
     sage -python -m smf_lmfdb.db_tables.add_level2_weight2 [--datafile PREFIX] [--refresh COLS] [--old-labels] --apply
 
+Before --apply (not handled here yet): the smf_hecke_cc row and the smf_hecke_traces rows of the stored
+2.P.2.2.20.a.a describe the form that moves to .a.b; they must follow it (relabel the cc row, refill the
+traces), and the two new forms need smf_hecke_cc rows.  The spaces j = 0 and j = 4 have Eisenstein
+dimension 5 but no Eisenstein forms here, so they are partly populated until those forms are added.
+
 After --apply, run fill_trace_tables.py, which adds the new forms to smf_hecke_traces and
 smf_hecke_newspace_traces (the trace search pages).  It is needed even for the stored
 forms: with --old-labels the relabel gives hecke_orbit_code X = 1 of 2.P.2.2.20 to the new
@@ -185,6 +190,7 @@ def main(apply=False, datafile=None, refresh=(), jmax=JMAX, old_labels=False):
     if not apply:
         print("dry run; pass --apply to write")
         return
+    assert db.conn.info.host == 'grace', "--apply needs the production host grace, not %s" % db.conn.info.host
     assert has_proved, "add the column first: db.smf_newspaces.add_column('dims_proved', 'boolean')"
     assert stored_scheme == scheme, "the stored rows have the %s labels: run %s --old-labels" % (stored_scheme, 'without' if old_labels else 'with')
     upd_cols = sorted({c for u in upd for c in u} - {'id'})
