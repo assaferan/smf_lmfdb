@@ -24,25 +24,34 @@ not stored, and the stored ones relabelled and refreshed (--refresh) as there.
 num_forms is set where the stored forms fill the space (j = 2), else NULL.
 
 The new space rows are written to PREFIX_newspaces.json, the forms as in
-add_level2_lifts.
+add_level2_lifts, and PREFIX_label_map.json ({type label: [old label, old code, type code]}
+for every orbit of the spaces).
+
+Labels.  The rows carry the type labels (2.P.2.2.j.Y.a.x, common_populate.number_by_type and
+make_orbit_code with the type), the stored ones included.  --old-labels: the labels and codes
+of the scheme before the type labels (add_level2_lifts.space_plan: types F, Q, P, Y, G, then
+(dim, trace_lambda_p)), for a load ahead of relabel_by_type, which then moves them to the type
+labels of the map.  --apply refuses a scheme other than that of the stored smf_newforms rows.
 
 Usage (from the lmfdb root, with write access to the db):
-    sage -python -m smf_lmfdb.db_tables.add_level2_weight2 [--datafile PREFIX] [--refresh COLS]          # dry run
-    sage -python -m smf_lmfdb.db_tables.add_level2_weight2 [--datafile PREFIX] [--refresh COLS] --apply
+    sage -python -m smf_lmfdb.db_tables.add_level2_weight2 [--datafile PREFIX] [--refresh COLS] [--old-labels]          # dry run
+    sage -python -m smf_lmfdb.db_tables.add_level2_weight2 [--datafile PREFIX] [--refresh COLS] [--old-labels] --apply
 
 After --apply, run fill_trace_tables.py, which adds the new forms to smf_hecke_traces and
 smf_hecke_newspace_traces (the trace search pages).  It is needed even for the stored
-forms: the relabel gives hecke_orbit_code X = 1 of 2.P.2.2.20 to the new lift of 4.22.a.a
-with its conjugate, and the old form (now .b) gets a new one.
+forms: with --old-labels the relabel gives hecke_orbit_code X = 1 of 2.P.2.2.20 to the new
+lift of 4.22.a.a with its conjugate, and the old form (now .b) gets a new one; with the
+type labels every stored code changes (type bits).
 """
 import argparse
 import json
 from collections import Counter
 
 from lmfdb import db
-from smf_lmfdb.db_tables.common_populate import common_entry_values, entry_add_common_columns, make_space_label
+from smf_lmfdb.db_tables.common_populate import common_entry_values, entry_add_common_columns, make_space_label, number_by_type
 from smf_lmfdb.db_tables.fix_sk_invalid_lifts import jsonable
 from smf_lmfdb.db_tables.fix_sk_traces import write_update_file
+from smf_lmfdb.db_tables.add_search_columns import level_flags
 from smf_lmfdb.db_tables.add_level2_lifts import DIM_COLS, make_orbit_code, nulls, space_plan
 from smf_lmfdb.Hecke_Eigenvalues.Gamma2_lifts import check_sum, eigensystems, save_polredabs_cache
 
@@ -77,11 +86,37 @@ def space_row(j, cols):
         e[part + '_dim'] = e['new_' + part + '_dim'] = sum(d[t] for t in ts) if known else None
         e['old_' + part + '_dim'] = 0
     e['dims_proved'] = j in EIS
+    e.update(zip(('level_is_powerful', 'level_is_prime_square'), level_flags(LEVEL)))
     e['num_forms'] = None
     return E, {c: nulls(e.get(c)) for c in cols}
 
 
-def main(apply=False, datafile=None, refresh=(), jmax=JMAX):
+def label_scheme(label):
+    """'type' for 2.F.N.k.j.T.c.x, 'old' for 2.F.N.k.j.c.x"""
+    return {8: 'type', 7: 'old'}[len(label.split('.'))]
+
+
+def type_relabel(new_rows, new_evs, upd, upd_ev, stored, label_map):
+    """Move the rows of one space from the labels of space_plan (the scheme before the type labels)
+    to the type labels, in place; label_map gets {type label: [old label, old code, type code]}."""
+    by_id = {r['id']: r for r in stored}
+    forms = [dict(r) for r in new_rows]
+    for u in upd:
+        f = dict(by_id[u['id']])
+        f.update(u)
+        forms.append(f)
+    if not forms:
+        return
+    new = number_by_type(forms)
+    for f in forms:
+        label_map[new[f['label']][0]] = [f['label'], int(f['hecke_orbit_code']), int(new[f['label']][2])]
+    for r in new_rows + upd:
+        r['label'], r['hecke_orbit'], r['hecke_orbit_code'] = new[r['label']]
+    for r in new_evs + upd_ev:
+        r['label'], _, r['hecke_orbit_code'] = new[r['label']]
+
+
+def main(apply=False, datafile=None, refresh=(), jmax=JMAX, old_labels=False):
     base = datafile or "smf_level2_weight2"
     ns_cols = [c for c in db.smf_newspaces.search_cols if c != 'id']
     has_proved = 'dims_proved' in ns_cols
@@ -96,7 +131,12 @@ def main(apply=False, datafile=None, refresh=(), jmax=JMAX):
                                          [c for c in nf_cols if c in db.smf_newforms.search_cols or c == 'id']))
     hnf = {h['hecke_orbit_code']: h for h in db.smf_hecke_nf.search(
         {'hecke_orbit_code': {'$in': [r['hecke_orbit_code'] for r in stored]}}, ['id'] + hnf_cols)}
+    scheme = 'old' if old_labels else 'type'
+    stored_scheme = label_scheme(db.smf_newforms.lucky({}, 'label'))
+    if stored_scheme != scheme:
+        print("the stored smf_newforms rows have the %s labels, these the %s labels: --apply refuses them" % (stored_scheme, scheme))
     spaces, new_rows, new_evs, upd, upd_ev, diffs = [], [], [], [], [], Counter()
+    label_map = {}
     for j in range(0, jmax + 1, 2):
         E, s = space_row(j, ns_cols)
         mine = [r for r in stored if r['space_label'] == s['label']]
@@ -104,8 +144,17 @@ def main(apply=False, datafile=None, refresh=(), jmax=JMAX):
         if E or mine:
             # space_plan checks the dimensions of the lifts; no Eisenstein form is stored
             cusp = dict(s, new_eis_F_dim=0, new_eis_Q_dim=0)
-            nr, ne, u, ue, d = space_plan(cusp, mine, hnf, nf_cols, hnf_cols, set(refresh))
+            # the columns the stored rows got since (add_search_columns, add_sato_tate): the level
+            # flags of N = 2, and the stored sato_tate_group (Gamma2_lifts makes none)
+            flags = dict(zip(('level_is_powerful', 'level_is_prime_square'), level_flags(LEVEL)))
+            nr, ne, u, ue, d = space_plan(cusp, mine, hnf, nf_cols, hnf_cols, set(refresh),
+                                          extra=flags, keep=('sato_tate_group',))
             save_polredabs_cache()
+            if old_labels:
+                for r in nr + u:
+                    label_map[r['label']] = [r['label'], int(r['hecke_orbit_code']), int(r['hecke_orbit_code'])]
+            else:
+                type_relabel(nr, ne, u, ue, mine, label_map)
             new_rows += nr
             new_evs += ne
             upd += u
@@ -124,14 +173,20 @@ def main(apply=False, datafile=None, refresh=(), jmax=JMAX):
           % (len(spaces), len(new_rows), len(new_evs), len(upd), len(upd_ev)))
     if diffs:
         print("stored rows that differ from their regeneration, by (type, column):", dict(diffs))
-    for name, data in (('newspaces', spaces), ('newforms', new_rows), ('hecke_nf', new_evs), ('newforms_update', upd), ('hecke_nf_update', upd_ev)):
+    for u in upd:
+        old = next(r for r in stored if r['id'] == u['id'])
+        if (u['label'], u['hecke_orbit_code']) != (old['label'], old['hecke_orbit_code']):
+            print("stored %s (code %s) -> %s (code %s)" % (old['label'], old['hecke_orbit_code'], u['label'], u['hecke_orbit_code']))
+    for name, data in (('newspaces', spaces), ('newforms', new_rows), ('hecke_nf', new_evs), ('newforms_update', upd),
+                       ('hecke_nf_update', upd_ev), ('label_map', label_map)):
         with open("%s_%s.json" % (base, name), 'w') as F:
             json.dump(jsonable(data), F)
-    print("wrote %s_{newspaces,newforms,hecke_nf,newforms_update,hecke_nf_update}.json" % base)
+    print("%s labels; wrote %s_{newspaces,newforms,hecke_nf,newforms_update,hecke_nf_update,label_map}.json" % (scheme, base))
     if not apply:
         print("dry run; pass --apply to write")
         return
     assert has_proved, "add the column first: db.smf_newspaces.add_column('dims_proved', 'boolean')"
+    assert stored_scheme == scheme, "the stored rows have the %s labels: run %s --old-labels" % (stored_scheme, 'without' if old_labels else 'with')
     upd_cols = sorted({c for u in upd for c in u} - {'id'})
     for u in upd:
         for c in upd_cols:
@@ -163,10 +218,13 @@ if __name__ == '__main__':
     parser.add_argument("--apply", action="store_true", help="write to the database")
     parser.add_argument("--datafile", help="prefix for the output files (default: ./smf_level2_weight2)")
     parser.add_argument("--refresh", help="as in add_level2_lifts")
+    parser.add_argument("--old-labels", action="store_true",
+                        help="label the orbits as before the type labels (2.P.2.2.j.a.x, codes without type bits), "
+                             "for a load ahead of relabel_by_type")
     parser.add_argument("--jmax", type=int, default=JMAX, help="largest j (default %d, at most %d)" % (JMAX, JMAX_LEVEL1))
     args = parser.parse_args()
     if args.jmax > JMAX_LEVEL1:
         parser.error("--jmax %d: the level-1 part is taken to be 0, but S_{j,2}(Gamma_2) = 0 is proved "
                      "only for j <= %d (Clery-van der Geer, arXiv:1709.01748, Thm 1.3)" % (args.jmax, JMAX_LEVEL1))
     main(apply=args.apply, datafile=args.datafile, refresh=args.refresh.split(',') if args.refresh else (),
-         jmax=args.jmax)
+         jmax=args.jmax, old_labels=args.old_labels)
