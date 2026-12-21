@@ -1,11 +1,12 @@
-from sage.all import (is_square, is_squarefree, prime_range, factor, divisors, WeightedIntegerVectors, is_prime, is_even)
+from sage.all import (QQ, is_square, is_squarefree, prime_range, factor, divisors, WeightedIntegerVectors, is_prime, is_even)
 from smf_lmfdb.db_tables.common_populate import make_space_label, entry_add_common_columns, table_reload, get_hecke, common_entry_values, base_26, write_data_from_files
 from smf_lmfdb.db_tables.common_create_table import SUBSPACE_TYPES, HECKE_TYPES
 from smf_lmfdb.db_tables.sage_functions import smf_dims_degree_2_level_1, smf_dims_degree_2_level_2, Hecke_Eigenvalues_Traces_Siegel_Eisenstein, Hecke_Eigenvalue_Traces_Klingen_Eisenstein, Hecke_Eigenvalue_Traces_Saito_Kurokawa, Hecke_Eigenvalue_Traces_Yoshida, num_forms_Siegel_Eisenstein, num_forms_Klingen_Eisenstein, num_forms_Saito_Kurokawa, num_forms_Yoshida
 from smf_lmfdb.Dimension_formulas.paramodular.DimensionFormulas import smf_dims_paramodular, Yoshida_lift_dim_orth, Yoshida_new_lift_dim_orth, Saito_Kurokawa_new_lift_dim, cmf_ALdims_index
 from smf_lmfdb.db_tables.smf_newforms_populate import make_orbit_code
 from smf_lmfdb.Hecke_Eigenvalues.paramodular.Hecke_Eigenvalues_paramodular import Hecke_Eigenvalues_Traces_paramodular, num_forms_paramodular, parse_omf5
-from smf_lmfdb.Dimension_formulas.Congruence_Subgroup_Gamma_0_p.DimensionFormulasGamma_0_p import vector_valued_form_gamma_0_p_cusp_dim, vector_valued_form_gamma_0_p_mod_dim
+from smf_lmfdb.Dimension_formulas.Congruence_Subgroup_Gamma_0_p.DimensionFormulasGamma_0_p import vector_valued_form_gamma_0_p_cusp_dim, vector_valued_form_gamma_0_p_mod_dim, gamma_0_p_eis_dims
+from smf_lmfdb.Dimension_formulas.old_dims import old_dims, new_dims, GAMMA0P_MULT
 from lmfdb import db
 
 def entry_add_columns(e, ext_data):
@@ -48,6 +49,31 @@ def smf_level2_space(k,j):
     assert (j % 2 == 0) and (k >= 3)
     entry = smf_dims_degree_2_level_2(k,j)
     entry.update(common_entry_values(k,j,2,'P'))
+    return entry
+
+def smf_gamma0p_space(k,j,p):
+    """
+    The dimension columns of S_{k,j}(Gamma_0(p)), p prime, j even (family S).
+    New means not coming from level 1 (as for Gamma[2]): the old part is 4 copies of each level 1
+    eigensystem of type G or Q and 3 of each of type P or F (Dimension_formulas/old_dims.py).  The
+    split of the new part by type (G, P, Y) is not known, so cusp_G_dim, new_cusp_G_dim, ... stay NULL.
+    The total and Eisenstein dimensions are known only for k >= 5.
+    """
+    entry = {}
+    entry.update(common_entry_values(k,j,p,'S'))
+    cusp = QQ(vector_valued_form_gamma_0_p_cusp_dim(p,k,j))
+    assert cusp.is_integer() and cusp >= 0, (k, j, p, cusp)
+    entry['cusp_dim'] = int(cusp)
+    if k >= 5:
+        entry['total_dim'] = int(vector_valued_form_gamma_0_p_mod_dim(p,k,j))
+        entry['eis_F_dim'], entry['eis_Q_dim'] = [int(x) for x in gamma_0_p_eis_dims(p,k,j)]
+        entry['eis_dim'] = entry['total_dim'] - entry['cusp_dim']
+        assert entry['eis_dim'] == entry['eis_F_dim'] + entry['eis_Q_dim'], (k, j, p)
+    old = old_dims(smf_dims_degree_2_level_1(j,k,0), GAMMA0P_MULT)
+    if k < 5:
+        old = {c: d for c, d in old.items() if c.startswith('old_cusp')}
+    entry.update(old)
+    entry.update(new_dims(entry, old))
     return entry
 
 def num_level_raise(M,N):
@@ -105,15 +131,7 @@ def create_entries(triple_list):
                 entries.append(entry)
             # for level prime p, k>=5 and j>=0 even  we have dim M_{k,j}(\Gamma_0(p)) and dim S_{k,j}(\Gamma_0(p))     
             if is_prime(N) and is_even(j):
-               entry = {}
-               entry.update(common_entry_values(k,j,N,'S'))
-               entry['total_dim'] = vector_valued_form_gamma_0_p_mod_dim(N,k,j)
-               entry['cusp_dim'] = vector_valued_form_gamma_0_p_cusp_dim(N,k,j)
-               entry['new_cusp_dim'] = entry['cusp_dim']
-               # This could be wrong!! there might be forms from level 1
-               entry['old_cusp_dim'] = 0
-               assert entry['cusp_dim'].is_integer()
-               entries.append(entry)
+               entries.append(smf_gamma0p_space(k,j,N))
             entry = smf_dims_paramodular(k,j,N)
             # we temporarily go only up to a 1000 in paramodular
             if (((k == 3) and (j == 0) and (not is_square(N)) and (N < 1000))

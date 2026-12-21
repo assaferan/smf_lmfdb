@@ -1,6 +1,7 @@
 #from sage.all import (factor, load, Integer, is_prime, PowerSeriesRing, previous_prime, prime_range, ZZ)
 from sage.all import *
 from smf_lmfdb.db_tables.common_populate import MAX_P
+from smf_lmfdb.Dimension_formulas.old_dims import old_dims, new_dims, GAMMA2_MULT
 import os
 cwd = os.getcwd()
 os.chdir('smf_lmfdb/Dimension_formulas')
@@ -31,10 +32,12 @@ def smf_dims_degree_2_level_2(k,j):
     isotypes = ['total_dim', 'cusp_dim', 'eis_dim', 'eis_F_dim', 'eis_Q_dim',
                 'cusp_P_dim', 'cusp_Y_dim', 'cusp_G_dim']
     for i in range(8):
-        entry[isotypes[i]] = all_dims[i][1]
-        entry['old_' + isotypes[i]] = all_dims[i][0][0]
-        # for now, new is simply the ones that are not in level 1
-        entry['new_' + isotypes[i]] = all_dims[i][1] - all_dims[i][0][0]
+        entry[isotypes[i]] = int(all_dims[i][1])
+    # old = the level 1 eigensystems, 45 copies of each of type G or Q and 15 of type P or F
+    # (Dimension_formulas/old_dims.py), not only their s[6] part all_dims[i][0][0]
+    old = old_dims(smf_dims_degree_2_level_1(j,k,0), GAMMA2_MULT)
+    entry.update(old)
+    entry.update(new_dims(entry, old))
     # dimensions of the irreps according to this ordering, for later
     dims = [1, 5, 9, 10, 5, 16, 10, 5, 9, 5, 1]
     return entry

@@ -434,7 +434,14 @@ def scalar_valued_form_gamma_0_p_mod_dim(p,k):
         return cusp_form_gamma_0_p_k_is_2_dim(p)+2*dimension_cusp_forms(Gamma0(p),2)+1
           
 def vector_valued_form_gamma_0_p_cusp_dim(p,k,j):
-    ''' Returns the dimension of the cuspidal subspace of S_{k,j}(Gamma_0(p)) for a prime p for k>5 and j>=0 even (Uses Wakatsuki 2012) 
+    ''' Returns the dimension of the cuspidal subspace of S_{k,j}(Gamma_0(p)) for a prime p for k>=5 and j>=0 even (Uses Wakatsuki 2012) 
+
+    Wakatsuki's formula (Theorem 7.4) is proved for k >= 5 only.  For j = 0 and k = 3, 4 we use
+    Ibukiyama's Theorems 2.2 and 2.6 (cusp_form_gamma_0_p_k_is_3_dim, cusp_form_gamma_0_p_k_is_4_dim):
+    at k = 3 Wakatsuki's formula gives one less, for every p (-1 for p <= 13); at k = 4 the two agree
+    (checked for the primes p < 1110 of the database).  For j > 0 and k = 3, 4 we still use Wakatsuki's
+    formula, outside its proved range; at p = 2 it agrees with the Gamma_0(2)-invariants of
+    S_{k,j}(Gamma[2]) (the multiplicities of s[6], s[4,2], s[2,2,2]) for 2 <= j <= 20.
 
     The following verify the example for p=3, 4<k<20 and 0<j<10 for j even from Wakatsuki JNT 2012 (page 251):
     [[vector_valued_form_gamma_0_p_cusp_dim(3,k,j) for k in range(5,20)] for j in range(0,9) if is_even(j)]
@@ -443,7 +450,14 @@ def vector_valued_form_gamma_0_p_cusp_dim(p,k,j):
     [0, 5, 3, 14, 10, 29, 20, 49, 36, 79, 61, 116, 90, 163, 130],
     [4, 11, 11, 27, 25, 51, 46, 84, 74, 128, 116, 187, 168, 258, 232],
     [7, 18, 19, 42, 43, 77, 74, 123, 118, 187, 181, 269, 256, 365, 349]]
+
+    [vector_valued_form_gamma_0_p_cusp_dim(p,3,0) for p in [2,3,5,7,11,13,17,19,23,29,31]]
+    [0, 0, 0, 0, 0, 0, 1, 1, 2, 4, 4]
     '''
+    if j == 0 and k == 3:
+        return cusp_form_gamma_0_p_k_is_3_dim(p)
+    if j == 0 and k == 4:
+        return cusp_form_gamma_0_p_k_is_4_dim(p)
     f = ConstantFunction(1)
     return cusp_form_gamma_0_p_chi_dim(k,j,p,f)
 
@@ -451,8 +465,11 @@ def vector_valued_form_gamma_0_p_mod_dim(p,k,j):
     ''' Returns the dimension of the modular form space of M_{k,j}(Gamma_0(p)) for a prime p for k>5 and j>=0 even (Uses Wakatsuki 2012, Böcherer-Ibukiyama, 2012)
     dim M_{k,j}(Gamma_0(p))= S_{k,j}(Gamma_0(p)) for k odd
     For dim M_{k,j}(Gamma_0(p)) when k is even, we have the follwoing example for p=3,4<k<20 and 0=<j<10.
+    The Eisenstein part is 2 dim S_{j+k}(Gamma_0(p)) (the two 1-dimensional cusps) and, for j = 0,
+    3 more (the three 0-dimensional cusps; scalar_valued_form_gamma_0_p_mod_dim, Hashimoto).  Until
+    2026-12 the 3 were missing, so the j = 0 row read [4, 7, 14, 22, 29, 43, 57].
     [[vector_valued_form_gamma_0_p_mod_dim(3,k,j) for k in range(5,20) if (k % 2) == 0] for j in range(0,9) if is_even(j)]
-    [[4, 7, 14, 22, 29, 43, 57],
+    [[7, 10, 17, 25, 32, 46, 60],
     [4, 11, 22, 32, 52, 77, 102],
     [9, 20, 35, 57, 89, 126, 175],
     [17, 33, 59, 94, 138, 199, 272],
@@ -462,5 +479,15 @@ def vector_valued_form_gamma_0_p_mod_dim(p,k,j):
     if (k % 2) == 1 and k>=5:
         return cusp_form_gamma_0_p_chi_dim(k,j,p,f)
     if (k % 2) == 0 and k>=5:
-        return cusp_form_gamma_0_p_chi_dim(k,j,p,f)+2*dimension_cusp_forms(Gamma0(p),j+k)     
+        return cusp_form_gamma_0_p_chi_dim(k,j,p,f)+2*dimension_cusp_forms(Gamma0(p),j+k)+(3 if j == 0 else 0)     
 
+
+
+def gamma_0_p_eis_dims(p,k,j):
+    ''' Returns (dim of the Siegel Eisenstein part, dim of the Klingen Eisenstein part) of
+    M_{k,j}(Gamma_0(p)), p prime, k>=5, j>=0 even: (3, 2 dim S_k(Gamma_0(p))) for j = 0 and k even,
+    (0, 2 dim S_{j+k}(Gamma_0(p))) otherwise (0 for k odd).
+    '''
+    if (k % 2) == 1:
+        return 0, 0
+    return (3 if j == 0 else 0), 2*dimension_cusp_forms(Gamma0(p),j+k)
