@@ -99,6 +99,8 @@ def check(spaces, updates, nf, hnf, label_map):
     for u in updates:
         got = db[u['table']].lucky({'id': u['id']}, ['label'])
         assert got and got['label'] == u['label'], (u['id'], u['label'], got)
+        # Table.update needs a non-empty set of search columns; checked here, before any write
+        assert u['set'] and set(u['set']) <= set(db[u['table']].search_cols), (u['label'], sorted(u['set']))
         out['updates checked'] += 1
     return out
 
