@@ -82,6 +82,8 @@ def smf_gamma0p_space(k,j,p):
     old = old_dims(smf_dims_degree_2_level_1(j,k,0), GAMMA0P_MULT)
     entry.update(old)
     entry.update(new_dims(entry, old))
+    if smf_gamma0p_dims_proved(k,j) is False:
+        entry['dims_proved'] = False
     return entry
 
 def smf_gamma0p_dims_proved(k,j):
