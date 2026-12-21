@@ -485,7 +485,7 @@ def vector_valued_form_gamma_0_p_mod_dim(p,k,j):
 
 def gamma_0_p_eis_dims(p,k,j):
     ''' Returns (dim of the Siegel Eisenstein part, dim of the Klingen Eisenstein part) of
-    M_{k,j}(Gamma_0(p)), p prime, k>=5, j>=0 even: (3, 2 dim S_k(Gamma_0(p))) for j = 0 and k even,
+    M_{k,j}(Gamma_0(p)), p prime, k>=3, j>=0 even (k = 3, 4: Boecherer-Ibukiyama 2012): (3, 2 dim S_k(Gamma_0(p))) for j = 0 and k even,
     (0, 2 dim S_{j+k}(Gamma_0(p))) otherwise (0 for k odd).
     '''
     if (k % 2) == 1:

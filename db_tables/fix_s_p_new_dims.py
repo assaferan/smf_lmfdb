@@ -114,6 +114,9 @@ def plan_S(rows, level1_rows, summary):
                 if 'old_%s_dim' % t in e:
                     assert e['old_%s_dim' % t] <= inv[t], (lab, t, e, inv)
         diff = {c: e[c] for c in DIM_COLS if c in e and e[c] != r.get(c)}
+        if k < 5 and r.get('total_dim') is None:
+            # the Eisenstein and total dims of k = 3, 4 are fill_s_k34_eis's
+            diff = {c: v for c, v in diff.items() if c not in EIS_TOTAL_COLS}
         if not diff:
             continue
         unexpected = set(diff) - set(DIM_COLS)
