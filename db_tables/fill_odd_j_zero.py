@@ -7,8 +7,8 @@ differs from the character's (mf_newspaces, e.g. 11.3.a: every dimension 0, num_
 
 1. The stored rows of odd j (all families): every dimension column that is NULL is set to 0,
    num_forms to 0 where NULL, dims_proved to true.  A dimension already stored must be 0.
-2. --new FILE: new smf_newspaces rows of odd j (family K; e.g. the levels with a square factor in
-   the box N(2k+j-3)^2(j+1)^2 <= 9000), as built by mk_groupA.py: completed the same way and
+2. --new FILE: new smf_newspaces rows of odd j (family K, P or S; e.g. the K levels with a square factor in
+   the box N(2k+j-3)^2(j+1)^2 <= 9000, or level 2 of P and S, built by mk_level2_oddj.py): completed the same way and
    inserted.  Their labels must not be stored.
 
 Output: PREFIX_update.txt (update_from_file, keyed by label), PREFIX_new.json, PREFIX_summary.json.
@@ -66,7 +66,7 @@ def main(datafile='fill_odd_j_zero', new_file=None, apply=False):
         new = json.load(open(new_file))
         labels = [r['label'] for r in new]
         assert len(set(labels)) == len(labels)
-        assert all(r['family'] == 'K' and r['degree'] == 2 for r in new)
+        assert all(r['family'] in ('K', 'P', 'S') and r['degree'] == 2 for r in new)
         stored = t.count({'label': {'$in': labels}})
         assert stored == 0, "%d of the new labels are stored" % stored
         codes = [r['hecke_orbit_code'] for r in new]
