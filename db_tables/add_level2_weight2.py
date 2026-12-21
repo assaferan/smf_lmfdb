@@ -47,11 +47,19 @@ Usage (from the lmfdb root, with write access to the db):
     sage -python -m smf_lmfdb.db_tables.add_level2_weight2 [--datafile PREFIX] [--refresh COLS] [--old-labels]          # dry run
     sage -python -m smf_lmfdb.db_tables.add_level2_weight2 [--datafile PREFIX] [--refresh COLS] [--old-labels] --apply
 
-Before --apply (not handled here yet): the smf_hecke_cc row and the smf_hecke_traces rows of the stored
-2.P.2.2.20.a.a describe the form that moves to .a.b; they must follow it (relabel the cc row, refill the
-traces), and the new forms (the lifts and the two Eisenstein series) need smf_hecke_cc rows:
+The rows keyed by the code of a stored form that moves (with --old-labels 2.P.2.2.20.a.a -> .a.b,
+whose old code goes to the new lift of 4.22.a.a; with the type labels every stored form) follow it:
+smf_hecke_cc (label f.c.e, hecke_orbit_code, hecke_orbit, one update per row) and smf_qexp_coeffs,
+smf_qexp_short (hecke_orbit_code), the largest new orbit first, so that a code is free before it
+is taken.  The dry run lists these moves and checks that every target code is free once the earlier
+moves are done; it writes them, with the rows they change, to PREFIX_moves.json (undo: the moves
+in reverse).  --apply makes them after the relabel of smf_newforms and smf_hecke_nf, and reads back.
+
+The new forms (the lifts and the two Eisenstein series) need smf_hecke_cc rows:
 add_hecke_cc append --newforms-json PREFIX_newforms.json --hecke-nf-json PREFIX_hecke_nf.json --all
-makes them from the files (dry run; after --apply, append with --labels from the database).
+makes them from the files (dry run; it skips a new form whose code still has the rows of the stored
+form that moves, as 2.P.2.2.20.a.a with --old-labels).  After --apply, append with --labels from
+the database: the moves have freed those codes.
 
 After --apply, run fill_trace_tables.py, which adds the new forms to smf_hecke_traces and
 smf_hecke_newspace_traces (the trace search pages).  It is needed even for the stored
@@ -135,6 +143,67 @@ def type_relabel(new_rows, new_evs, upd, upd_ev, stored, label_map):
         r['label'], _, r['hecke_orbit_code'] = new[r['label']]
 
 
+CC_FOLLOW = ('smf_hecke_cc',)
+QEXP_FOLLOW = ('smf_qexp_coeffs', 'smf_qexp_short')
+
+
+def code_moves(upd, stored):
+    """The rows keyed by the code of a relabelled stored form, and the writes that make them follow it.
+    Returns (moves, ops, backup): moves [old label, old code, new label, new code, new hecke_orbit], the
+    largest new orbit first; ops (table, query, changes) for smf_hecke_cc and ('recode ' + table,
+    {'hecke_orbit_code': old, 'count': n}, {'hecke_orbit_code': new}) for the q-expansion tables."""
+    by_id = {r['id']: r for r in stored}
+    moves = []
+    for u in upd:
+        old = by_id[u['id']]
+        if old['hecke_orbit_code'] != u['hecke_orbit_code']:
+            moves.append([old['label'], int(old['hecke_orbit_code']), u['label'], int(u['hecke_orbit_code']), int(u['hecke_orbit'])])
+    moves.sort(key=lambda m: (m[4], m[2]), reverse=True)
+    ops, backup = [], {'smf_hecke_cc': [], 'qexp_counts': []}
+    for ol, oc, nl, nc, no in moves:
+        for t in CC_FOLLOW:
+            for c in db[t].search({'hecke_orbit_code': oc}):
+                assert c['label'].startswith(ol + '.'), (t, c['label'], ol)
+                backup[t].append(c)
+                ops.append((t, {'label': c['label']}, {'label': nl + c['label'][len(ol):], 'hecke_orbit_code': nc, 'hecke_orbit': no}))
+        for t in QEXP_FOLLOW:
+            n = db[t].count({'hecke_orbit_code': oc})
+            if n:
+                backup['qexp_counts'].append([t, oc, nc, n])
+                ops.append(('recode ' + t, {'hecke_orbit_code': oc, 'count': n}, {'hecke_orbit_code': nc}))
+    # every target code free once the earlier moves are done
+    moved = set()
+    for ol, oc, nl, nc, no in moves:
+        for t in CC_FOLLOW + QEXP_FOLLOW:
+            assert nc in moved or not db[t].exists({'hecke_orbit_code': nc}), "%s: code %s of %s is taken" % (t, nc, nl)
+        moved.add(oc)
+    return moves, ops, backup
+
+
+def run_moves(ops):
+    for t, q, v in ops:
+        if t.startswith('recode '):
+            table = db[t.split()[1]]
+            assert table.count({'hecke_orbit_code': q['hecke_orbit_code']}) == q['count'], (t, q)
+            assert table.count({'hecke_orbit_code': v['hecke_orbit_code']}) == 0, (t, v)
+            table.update({'hecke_orbit_code': q['hecke_orbit_code']}, v, restat=False)
+        else:
+            assert db[t].count(q) == 1, (t, q)
+            assert db[t].count({'label': v['label']}) == 0, (t, v['label'])
+            db[t].update(q, v, restat=False)
+    for t in CC_FOLLOW + QEXP_FOLLOW:
+        db[t].stats.refresh_stats(total=False)
+    final = {}
+    for t, q, v in ops:
+        if t.startswith('recode '):
+            final[(t.split()[1], v['hecke_orbit_code'])] = q['count']
+        else:
+            r = db[t].lucky({'label': v['label']})
+            assert r is not None and all(r[c] == x for c, x in v.items()), (t, v['label'])
+    for (t, code), n in final.items():
+        assert db[t].count({'hecke_orbit_code': code}) == n, (t, code, n)
+
+
 def main(apply=False, datafile=None, refresh=(), jmax=JMAX, old_labels=False):
     base = datafile or "smf_level2_weight2"
     ns_cols = [c for c in db.smf_newspaces.search_cols if c != 'id']
@@ -195,6 +264,13 @@ def main(apply=False, datafile=None, refresh=(), jmax=JMAX, old_labels=False):
         old = next(r for r in stored if r['id'] == u['id'])
         if (u['label'], u['hecke_orbit_code']) != (old['label'], old['hecke_orbit_code']):
             print("stored %s (code %s) -> %s (code %s)" % (old['label'], old['hecke_orbit_code'], u['label'], u['hecke_orbit_code']))
+    moves, move_ops, move_backup = code_moves(upd, stored)
+    for t, q, v in move_ops:
+        print("move", t, q, v)
+    print("%d stored forms change code: %d smf_hecke_cc rows and the q-expansions of %d codes follow"
+          % (len(moves), len(move_backup['smf_hecke_cc']), len(move_backup['qexp_counts'])))
+    with open("%s_moves.json" % base, 'w') as F:
+        json.dump(jsonable({'moves': moves, 'ops': move_ops, 'backup': move_backup}), F, default=str)
     for name, data in (('newspaces', spaces), ('newforms', new_rows), ('hecke_nf', new_evs), ('newforms_update', upd),
                        ('hecke_nf_update', upd_ev), ('label_map', label_map)):
         with open("%s_%s.json" % (base, name), 'w') as F:
@@ -221,6 +297,8 @@ def main(apply=False, datafile=None, refresh=(), jmax=JMAX, old_labels=False):
     if upd_ev:
         write_update_file(base + "_hecke_nf_update.txt", db.smf_hecke_nf, 'id', upd_ev, ev_cols)
         db.smf_hecke_nf.update_from_file(base + "_hecke_nf_update.txt", label_col='id')
+    # the cc and q-expansion rows of the stored forms follow their codes (undo: PREFIX_moves.json)
+    run_moves(move_ops)
     # the new rows: delete them by label to undo
     db.smf_newspaces.insert_many(jsonable(spaces))
     if new_rows:
@@ -229,7 +307,7 @@ def main(apply=False, datafile=None, refresh=(), jmax=JMAX, old_labels=False):
         db.smf_hecke_nf.insert_many(jsonable(new_evs))
     for t in (db.smf_newspaces, db.smf_newforms, db.smf_hecke_nf):
         t.stats.refresh_stats(total=False)
-    print("inserted")
+    print("inserted; now add_hecke_cc append --labels (the new forms) and fill_trace_tables --apply")
 
 
 if __name__ == '__main__':
