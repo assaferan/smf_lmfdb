@@ -328,7 +328,7 @@ def main(data_dir, base='gamma0_2', maxk=20, apply=False):
     assert not any(clash.values()), clash
     for t, rows in (('smf_newforms', nf), ('smf_hecke_nf', hnf), ('smf_hecke_cc', cc), ('smf_hecke_traces', ht),
                     ('smf_hecke_newspace_traces', nst)):
-        extra = set().union(*rows) - set(db[t].search_cols) - set(db[t].extra_cols or []) if rows else set()
+        extra = set().union(*rows) - set(db[t].search_cols) - set(getattr(db[t], 'extra_cols', None) or []) if rows else set()
         assert not extra, (t, extra)
     print("planned %d spaces (%d not planned, %d skipped)" % (len(spaces), len(summary) - len(spaces), len(skipped)))
     for rep in summary:
