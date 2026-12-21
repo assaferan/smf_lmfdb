@@ -113,8 +113,10 @@ def differing(a, b, cols):
     return sorted(c for c in cols if c not in NOT_COMPARED and jsonable(a.get(c)) != jsonable(b.get(c)))
 
 
-def space_plan(s, stored, hnf, nf_cols, hnf_cols, refresh):
-    """(new rows, new hecke_nf rows, relabelled rows, relabelled hecke_nf rows, report) for one space."""
+def space_plan(s, stored, hnf, nf_cols, hnf_cols, refresh, extra=None, keep=()):
+    """(new rows, new hecke_nf rows, relabelled rows, relabelled hecke_nf rows, report) for one space.
+    extra: {column: value} set on every regenerated row; keep: columns that a regenerated row takes
+    from the stored row it matches (the columns added to the stored rows since, e.g. sato_tate_group)."""
     k, j = s['weight']
     E = eigensystems(k, j)
     sums = check_sum(E)
@@ -137,8 +139,11 @@ def space_plan(s, stored, hnf, nf_cols, hnf_cols, refresh):
     matched = set()
     for i, g in enumerate(gen, 1):
         row = full_row(k, j, g['fields'], i, g['mult'], nf_cols)
+        row.update({c: v for c, v in (extra or {}).items() if c in row})
         key = (g['typ'], tuple(row['related_objects']))
         old = by_src.get(key)
+        if old is not None:
+            row.update({c: old.get(c) for c in keep if c in row})
         # the orbits of a split Yoshida lift share their key; none of them is stored
         assert old is None or sum(1 for x in gen if x['typ'] == g['typ'] and x['src'] == g['src']) == 1, key
         if old is None:
