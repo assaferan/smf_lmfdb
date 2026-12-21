@@ -33,6 +33,11 @@ with family S, the multiplicity above, and the labels and orbit codes of the S s
 the stored level 2 rows: the scheme before the type labels, common_populate.old_numbering).
 Atkin-Lehner: Gamma_0(2) has an Atkin-Lehner involution at 2, whose eigenvalue the Gamma[2] data
 does not give: atkin_lehner_eigenvals, atkin_lehner_string and fricke_eigenval are left NULL.
+The prime 2: Gamma_0(2) has a Hecke operator T(2), and the Gamma[2] rows of the lifts carry the
+unramified formula at 2 (a_2(f) + 2^(k-1) + 2^(k-2) for P), which need not be its eigenvalue on the
+Gamma_0(2)-invariant vector.  So every entry at p = 2 and at even n is NULL in the copies, as in the
+stored G rows: index 0 of the lambda_p arrays, the even n of traces and an, the rows of
+smf_hecke_traces with n even, and trace_hash and qexp_display.
 smf_newspaces: num_forms, traces (sum of multiplicity * traces, gamma2_level1.space_traces) and the
 cusp type columns; smf_hecke_newspace_traces: the rows of the space traces.
 
@@ -55,7 +60,19 @@ from sage.all import ZZ
 from lmfdb import db
 from smf_lmfdb.db_tables.common_populate import old_numbering
 from smf_lmfdb.db_tables.fix_sk_traces import write_update_file
-from smf_lmfdb.db_tables.fix_sk_invalid_lifts import jsonable
+from smf_lmfdb.db_tables.fix_sk_invalid_lifts import jsonable as _jsonable
+
+
+def jsonable(x):
+    """fix_sk_invalid_lifts.jsonable, but a Python float stays a float: smf_hecke_cc holds float8 columns
+    (embedding roots, error bounds, normalized eigenvalues), which int() would truncate."""
+    if isinstance(x, (list, tuple)):
+        return [jsonable(y) for y in x]
+    if isinstance(x, dict):
+        return {k: jsonable(v) for k, v in x.items()}
+    if isinstance(x, float):
+        return x
+    return _jsonable(x)
 from smf_lmfdb.db_tables.add_gamma2_forms import Orbit, PRIMES
 from smf_lmfdb.db_tables.gamma2_level1 import level1_forms, match_level1, space_traces
 
@@ -210,7 +227,7 @@ def plan_space(P, S, data_dir):
         x = {c: v for c, v in r.items() if c != 'id' and c not in AL_COLS}
         x.update({'family': 'S', 'space_label': lab, 'multiplicity': m, 'from_label': r['label'],
                   'from_code': r['hecke_orbit_code']})
-        rows.append(x)
+        rows.append(drop_2(x, 'smf_newforms'))
     num = old_numbering(rows, k, j) if rows else {}
     for x in rows:
         x['label'], x['hecke_orbit'], x['hecke_orbit_code'] = num[x['label']]
@@ -219,6 +236,28 @@ def plan_space(P, S, data_dir):
         upd['traces'] = None
     rep['forms'] = [(x['from_label'], x['label'], x['aut_rep_type'], x['dim'], x['multiplicity']) for x in rows]
     return (rows, upd), rep
+
+
+P2_LISTS = ['trace_lambda_p', 'trace_lambda_p_square', 'trace_lambda_p_square_0', 'trace_lambda_p_square_1',
+            'trace_lambda_p_square_2', 'trace_display', 'lambda_p', 'lambda_p_square', 'lambda_p_square_0',
+            'lambda_p_square_1', 'lambda_p_square_2', 'lambda_p_normalized', 'lambda_p_square_normalized']
+
+
+def drop_2(x, table):
+    """NULL the entries of row x at p = 2 and at even n (see the docstring)."""
+    for c in P2_LISTS:
+        if x.get(c):
+            # smf_hecke_cc holds 2-dimensional float8 arrays: keep the shape ([NULL, NULL] at p = 2)
+            first = [None] * len(x[c][0]) if table == 'smf_hecke_cc' and isinstance(x[c][0], list) else None
+            x[c] = [first] + list(x[c][1:])
+    if table == 'smf_newforms':
+        if x.get('traces'):
+            x['traces'] = [t if n % 2 else None for n, t in enumerate(x['traces'], 1)]
+        x['trace_hash'] = None
+        x['qexp_display'] = None
+    if table == 'smf_hecke_nf' and x.get('an'):
+        x['an'] = [t if n % 2 else 'NULL' for n, t in enumerate(x['an'], 1)]
+    return x
 
 
 def copy_rows(table, rows, key='hecke_orbit_code', relabel=False):
@@ -236,7 +275,9 @@ def copy_rows(table, rows, key='hecke_orbit_code', relabel=False):
             if 'label' in h:
                 assert h['label'].startswith(x['from_label']), (table, h['label'])
                 h['label'] = x['label'] + h['label'][len(x['from_label']):]
-            out.append(h)
+            if table == 'smf_hecke_traces' and h['n'] % 2 == 0:
+                continue
+            out.append(drop_2(h, table))
     return out
 
 
@@ -291,9 +332,13 @@ def main(data_dir, base='gamma0_2', maxk=20, apply=False):
             json.dump(jsonable(rows), F)
     if spaces:
         cols = SPACE_COLS + [c for c in FILL_COLS if any(c in u for u in spaces)]
+        # One update file has one column set; a space that does not change a column gets its stored
+        # value there (not NULL), so the file is correct whether or not update_from_file is in place.
         for u in spaces:
+            S = [s for s in Ss.values() if s['label'] == u['label']][0]
             for c in cols:
-                u.setdefault(c, None)
+                if c not in u:
+                    u[c] = S.get(c)
         write_update_file(base + '_newspaces_update.txt', db.smf_newspaces, 'label', spaces, cols)
     with open(base + '_summary.json', 'w') as F:
         json.dump(jsonable({'spaces': summary, 'skipped': skipped}), F, indent=1)
@@ -315,6 +360,9 @@ def main(data_dir, base='gamma0_2', maxk=20, apply=False):
     for u in spaces:
         got = db.smf_newspaces.lucky({'label': u['label']}, cols)
         bad += any(jsonable(got.get(c)) != jsonable(u[c]) for c in cols if u[c] is not None)
+    for x in cc:
+        got = db.smf_hecke_cc.lucky({'label': x['label']})
+        bad += got is None or any(jsonable(got.get(c)) != jsonable(v) for c, v in x.items())
     counts = {t: (db[t].count({'hecke_orbit_code': {'$in': codes}}), n)
               for t, n in (('smf_hecke_nf', len(hnf)), ('smf_hecke_cc', len(cc)), ('smf_hecke_traces', len(ht)))}
     print("read back: %d mismatching rows; (stored, expected) %s" % (bad, counts))
