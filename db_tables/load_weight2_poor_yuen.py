@@ -18,8 +18,9 @@ has a newform; the space update is of the row it names, with that label.
 --apply (host grace only): inserts smf_newforms, then smf_hecke_nf, then smf_newspaces (the spaces
 last: a failure leaves no space whose num_forms counts rows that are not there), then the update of
 the level 1 space; reads every row back and refreshes the stats.  Undo: delete the rows of the files
-by label (smf_newspaces, smf_newforms, smf_hecke_nf) and restore the update's columns from
-PREFIX_space_updates_before.json, which --apply writes first.
+by label (smf_newspaces, smf_newforms, smf_hecke_nf) and restore the update's columns with
+db[table].update({'id': id}, set) for each entry of PREFIX_space_updates_before.json, which --apply
+writes first (every column of the update, NULL included).
 
 After it: add_hecke_cc append for the embeddings, fill_trace_tables for the trace tables.
 
@@ -116,8 +117,13 @@ def main(prefix, apply=False):
         print("checks passed; dry run, pass --apply to write")
         return
     assert host == 'grace', "--apply needs the production host grace, not %s" % host
-    before = [{'table': u['table'], 'id': u['id'], 'label': u['label'],
-               'set': db[u['table']].lucky({'id': u['id']}, list(u['set']))} for u in updates]
+    # lucky() omits NULL columns: record every column of the update, NULL included, so that
+    # db[table].update({'id': id}, before['set']) puts the row back
+    before = []
+    for u in updates:
+        got = db[u['table']].lucky({'id': u['id']}, list(u['set'])) or {}
+        before.append({'table': u['table'], 'id': u['id'], 'label': u['label'],
+                       'set': {c: got.get(c) for c in u['set']}})
     with open(prefix + '_space_updates_before.json', 'w') as F:
         json.dump(before, F)
     db.smf_newforms.insert_many(uniform(nf), restat=False)
