@@ -17,11 +17,21 @@ formula for M_{j,2}(Gamma[2]) in general (Bergstrom-Clery, arXiv:2309.04388, Sec
   j = 4: M_{4,2}(Gamma[2]) = s[2,1^4], of dimension 5, and S_{4,2} = 0 (ibid., Thm 23.1,
          Prop. 23.2): Klingen-Eisenstein series;
   j >= 6: unknown: the eis and total dimensions are NULL.
-No Eisenstein form is stored.  dims_proved is True for j <= 4 and False for j >= 6.
+dims_proved is True for j <= 4 and False for j >= 6.
+
+The Eisenstein forms (j = 0, 4; Hecke_Eigenvalues/Gamma2_lifts.eigensystems, which says why the
+formulas hold at k = 2 although the series do not converge): one orbit each, of multiplicity 5,
+  2.P.2.2.0.F.a.a (old label 2.P.2.2.0.a.a): type F, spin L-function zeta(s)^2 zeta(s-1)^2, lambda_p = 2(1 + p);
+  2.P.2.2.4.Q.a.a (old label 2.P.2.2.4.a.a): type Q of h = 4.6.a.a, L(h, s)^2, lambda_p = 2 a_p(h);
+with their smf_hecke_nf rows, built as the Q rows of level 2 (Gamma2_lifts.klingen_eisenstein).
+At k = 2 the stored T_0(p^2), T_1(p^2), T_2(p^2) are scaled (Gamma2_lifts.K2_SCALE): p, p, 1 for
+j = 4, as the Yoshida lifts of k = 2; p, p^2, p^2 for j = 0 (T_1(p^2) has denominator p^2 there).
+The site (web_newform.hecke_scale) states the scaling for aut_rep_type Y only: it must be told
+about F and Q of weight k = 2, with T_1 scaled by p^2 for j = 0.
 
 For j > 0 the lifts go through add_level2_lifts.space_plan: new rows for the lifts
 not stored, and the stored ones relabelled and refreshed (--refresh) as there.
-num_forms is set where the stored forms fill the space (j = 2), else NULL.
+num_forms is set where the forms fill the space (j <= 4), else NULL.
 
 The new space rows are written to PREFIX_newspaces.json, the forms as in
 add_level2_lifts, and PREFIX_label_map.json ({type label: [old label, old code, type code]}
@@ -39,8 +49,9 @@ Usage (from the lmfdb root, with write access to the db):
 
 Before --apply (not handled here yet): the smf_hecke_cc row and the smf_hecke_traces rows of the stored
 2.P.2.2.20.a.a describe the form that moves to .a.b; they must follow it (relabel the cc row, refill the
-traces), and the two new forms need smf_hecke_cc rows.  The spaces j = 0 and j = 4 have Eisenstein
-dimension 5 but no Eisenstein forms here, so they are partly populated until those forms are added.
+traces), and the new forms (the lifts and the two Eisenstein series) need smf_hecke_cc rows:
+add_hecke_cc append --newforms-json PREFIX_newforms.json --hecke-nf-json PREFIX_hecke_nf.json --all
+makes them from the files (dry run; after --apply, append with --labels from the database).
 
 After --apply, run fill_trace_tables.py, which adds the new forms to smf_hecke_traces and
 smf_hecke_newspace_traces (the trace search pages).  It is needed even for the stored
@@ -73,12 +84,15 @@ EIS = {0: {'eis_F': 5, 'eis_Q': 0}, 2: {'eis_F': 0, 'eis_Q': 0}, 4: {'eis_F': 0,
 def space_row(j, cols):
     E = eigensystems(K, j)
     sums = check_sum(E)
-    assert set(sums) <= {'Y'}, (j, sums)
+    assert set(sums) <= {'F', 'Q', 'Y'}, (j, sums)
     d = {t: 0 for t in TYPES}
     d['cusp_Y'] = int(sums.get('Y', 0))
     if j < 12:
         assert d['cusp_Y'] == 0, "j = %d: lifts of dimension %d, but S_{j,2}(Gamma[2]) = 0 (Prop. 1.5)" % (j, d['cusp_Y'])
     d.update(EIS.get(j, {'eis_F': None, 'eis_Q': None}))
+    # the Eisenstein eigensystems are those of the known E_{j,2}(Gamma[2]), and fill it
+    for t in 'FQ':
+        assert int(sums.get(t, 0)) == (d['eis_' + t] or 0), "j = %d: %s eigensystems of dimension %s, eis_%s_dim %s" % (j, t, sums.get(t, 0), t, d['eis_' + t])
     e = common_entry_values(K, j, LEVEL, 'P')
     e = entry_add_common_columns(e, {'id': None})
     e['label'] = make_space_label(e)
@@ -147,12 +161,11 @@ def main(apply=False, datafile=None, refresh=(), jmax=JMAX, old_labels=False):
         mine = [r for r in stored if r['space_label'] == s['label']]
         rows = []
         if E or mine:
-            # space_plan checks the dimensions of the lifts; no Eisenstein form is stored
-            cusp = dict(s, new_eis_F_dim=0, new_eis_Q_dim=0)
+            # space_plan checks the dimensions of the eigensystems (F, Q, Y)
             # the columns the stored rows got since (add_search_columns, add_sato_tate): the level
             # flags of N = 2, and the stored sato_tate_group (Gamma2_lifts makes none)
             flags = dict(zip(('level_is_powerful', 'level_is_prime_square'), level_flags(LEVEL)))
-            nr, ne, u, ue, d = space_plan(cusp, mine, hnf, nf_cols, hnf_cols, set(refresh),
+            nr, ne, u, ue, d = space_plan(s, mine, hnf, nf_cols, hnf_cols, set(refresh),
                                           extra=flags, keep=('sato_tate_group',))
             save_polredabs_cache()
             if old_labels:
@@ -166,11 +179,11 @@ def main(apply=False, datafile=None, refresh=(), jmax=JMAX, old_labels=False):
             upd_ev += ue
             diffs += d
             rows = nr + u
-        if s['total_dim'] is not None and s['new_eis_dim'] == 0:
+        if s['total_dim'] is not None:
             s['num_forms'] = len(rows)
         spaces.append(s)
-        print("%s: total %s (eis %s, cusp %d = Y %d), dims_proved %s, num_forms %s; %d new forms, %d stored; %s"
-              % (s['label'], s['total_dim'], s['eis_dim'], s['cusp_dim'], s['cusp_Y_dim'], s['dims_proved'], s['num_forms'],
+        print("%s: total %s (eis %s = F %s + Q %s, cusp %d = Y %d), dims_proved %s, num_forms %s; %d new forms, %d stored; %s"
+              % (s['label'], s['total_dim'], s['eis_dim'], s['eis_F_dim'], s['eis_Q_dim'], s['cusp_dim'], s['cusp_Y_dim'], s['dims_proved'], s['num_forms'],
                  len(rows) - len(mine), len(mine),
                  ', '.join("mult %d x %s" % (m, '+'.join(x['label'].split('.')[-1] if isinstance(x, dict) and 'label' in x else '?'
                                                         for x in data[1:])) for _, m, data in E) or 'no lifts'))
