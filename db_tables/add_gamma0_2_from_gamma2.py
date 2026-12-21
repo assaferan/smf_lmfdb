@@ -46,7 +46,8 @@ Usage (from the lmfdb root):
     ... --apply
 
 --apply needs the host grace; it re-runs every check, inserts the rows, updates smf_newspaces with
-update_from_file (undo: reload_revert) and reads everything back.  To undo the inserts, delete the
+update_from_file (undo: reload_revert, or table.update with the values of the backup table if
+reload_revert fails to log) and reads everything back.  To undo the inserts, delete the
 rows of PREFIX_newforms.json by label and the others by hecke_orbit_code.
 """
 import argparse
@@ -260,6 +261,13 @@ def drop_2(x, table):
     return x
 
 
+def uniform(rows):
+    """The rows with one set of keys (psycodict returns a row without its NULL columns; insert_many
+    needs the same keys in every row): a missing key is None."""
+    keys = set().union(*rows) if rows else set()
+    return [dict({c: None for c in keys}, **r) for r in rows]
+
+
 def copy_rows(table, rows, key='hecke_orbit_code', relabel=False):
     """The rows of table of the Gamma[2] orbits, with the S code (and family, label)."""
     out = []
@@ -318,6 +326,10 @@ def main(data_dir, base='gamma0_2', maxk=20, apply=False):
     clash['smf_hecke_newspace_traces'] = db.smf_hecke_newspace_traces.count(
         {'hecke_orbit_code': {'$in': list({r['hecke_orbit_code'] for r in nst})}}) if nst else 0
     assert not any(clash.values()), clash
+    for t, rows in (('smf_newforms', nf), ('smf_hecke_nf', hnf), ('smf_hecke_cc', cc), ('smf_hecke_traces', ht),
+                    ('smf_hecke_newspace_traces', nst)):
+        extra = set().union(*rows) - set(db[t].search_cols) - set(db[t].extra_cols or []) if rows else set()
+        assert not extra, (t, extra)
     print("planned %d spaces (%d not planned, %d skipped)" % (len(spaces), len(summary) - len(spaces), len(skipped)))
     for rep in summary:
         if 'not_derivable' in rep or 'dim_mismatch' in rep:
@@ -347,12 +359,13 @@ def main(data_dir, base='gamma0_2', maxk=20, apply=False):
         print("dry run; pass --apply to write")
         return
     assert db.conn.info.host == 'grace', db.conn.info.host
+    # the rows first, the spaces last: a failure leaves no space whose num_forms counts rows not there
+    db.smf_newforms.insert_many(uniform(jsonable(nf)))
+    db.smf_hecke_nf.insert_many(uniform(jsonable(hnf)))
+    db.smf_hecke_cc.insert_many(uniform(jsonable(cc)))
+    db.smf_hecke_traces.insert_many(uniform(ht))
+    db.smf_hecke_newspace_traces.insert_many(uniform(nst))
     db.smf_newspaces.update_from_file(base + '_newspaces_update.txt', label_col='label')
-    db.smf_newforms.insert_many(jsonable(nf))
-    db.smf_hecke_nf.insert_many(jsonable(hnf))
-    db.smf_hecke_cc.insert_many(jsonable(cc))
-    db.smf_hecke_traces.insert_many(ht)
-    db.smf_hecke_newspace_traces.insert_many(nst)
     bad = 0
     for x in nf:
         got = db.smf_newforms.lucky({'label': x['label']})
