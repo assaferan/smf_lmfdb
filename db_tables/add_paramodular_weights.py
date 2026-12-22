@@ -36,16 +36,29 @@ the regenerated list lacks (NULL, such as the Saito-Kurokawa sums at p | N) keep
 value, and a level where a stored value differs from a regenerated one is skipped.  Every
 skipped level is listed with its reason; none raises.
 
+Levels without a space.  Skipped ('no space'), unless --create-spaces: then at a non-squarefree,
+non-powerful level the smf_newspaces row is built as the stored rows of weight (3, 0) at such
+levels (build_space_row: smf_newspaces_populate.create_entries and entry_add_columns, with the
+columns added later: analytic_conductor, level_is_powerful, level_is_prime_square, dims_proved
+False; traces NULL), checked like a stored space, written to PREFIX_spaces.json and inserted before
+the forms.  The old G dimension is the sum over the proper divisors M of num_level_raise(M, N)
+times the new G dimension at M: from omf5_data, from the stored space 2.K.1.k.j.a at M = 1, and
+from --powerful-g-dims FILE (json {"k,j": {"M": dim}}, e.g. paramodular_powerful_G_dims.json) at
+a powerful M > 1, where omf5_data has only empty placeholder files.  A level with a divisor whose
+value is unknown is skipped with the reason, as one where omf5_data's Saito-Kurokawa forms
+(type P) do not have the dimension new_cusp_P_dim.
+
 The values at the primes dividing the level are not in omf5_data: they stay NULL, for
 add_bad_primes.py --weight K,J --types P,G.
 
-The rows are written to PREFIX_newforms.json, PREFIX_hecke_nf.json and PREFIX_updates.json
-(the changes to stored rows and to the spaces), the num_forms to PREFIX_num_forms.json and the
+The rows are written to PREFIX_newforms.json, PREFIX_hecke_nf.json, PREFIX_spaces.json (the new
+spaces) and PREFIX_updates.json (the changes to stored rows and to the spaces), the num_forms to PREFIX_num_forms.json and the
 labels to PREFIX_label_map.json.
 
 Usage (from the lmfdb root, with write access to the db):
     sage -python -m smf_lmfdb.db_tables.add_paramodular_weights --weight K,J [--old-labels] [--complete] [--datafile PREFIX] [N ...]   # dry run
     sage -python -m smf_lmfdb.db_tables.add_paramodular_weights --weight K,J [--old-labels] [--complete] [--datafile PREFIX] [N ...] --apply
+    ... --create-spaces --powerful-g-dims smf_lmfdb/db_tables/paramodular_powerful_G_dims.json [N ...]
 Without levels, every level of the weight's folder of omf5_data.
 
 After --apply, run fill_trace_tables.py, which adds the new forms to smf_hecke_traces and
@@ -62,13 +75,15 @@ from smf_lmfdb.db_tables.common_populate import (common_entry_values, fill_nulls
                                                  newform_label)
 from smf_lmfdb.db_tables.fix_sk_invalid_lifts import jsonable
 from smf_lmfdb.db_tables.add_level2_lifts import nulls
-from smf_lmfdb.db_tables import smf_newforms_populate, smf_hecke_nf_populate
+from smf_lmfdb.db_tables import smf_newforms_populate, smf_hecke_nf_populate, smf_newspaces_populate
+from smf_lmfdb.db_tables.add_search_columns import analytic_conductor, level_flags
 from smf_lmfdb.Hecke_Eigenvalues.paramodular.Hecke_Eigenvalues_paramodular import (
     Hecke_Eigenforms_paramodular, Hecke_Eigenvalues_paramodular_G, Hecke_Eigenvalues_Traces_paramodular,
-    al_str_to_num, weight_folder)
+    al_str_to_num, num_forms_paramodular, parse_omf5, weight_folder)
 from smf_lmfdb.Hecke_Eigenvalues.paramodular.Hecke_Eigenvalues_Saito_Kurokawa import SK_all_evs
-from smf_lmfdb.Dimension_formulas.paramodular.DimensionFormulas import Saito_Kurokawa_new_lift_dim, cmf_ALdims_index
-from sage.all import divisors, is_squarefree, prime_range
+from smf_lmfdb.Dimension_formulas.paramodular.DimensionFormulas import (Saito_Kurokawa_new_lift_dim, cmf_ALdims_index,
+                                                                        smf_dims_paramodular)
+from sage.all import ZZ, divisors, is_squarefree, prime_range
 
 
 def levels_of(k, j):
@@ -260,11 +275,149 @@ def same(a, b):
         return str(a) == str(b)
 
 
-def plan_level(k, j, N, old_labels=False, complete=False, label_map=None):
+class SkipLevel(Exception):
+    """A level whose space row cannot be built; the message is the reason."""
+
+
+def is_powerful(N):
+    """Every prime dividing N divides it twice (1 is powerful), as add_search_columns.level_flags."""
+    return level_flags(N)[0]
+
+
+def load_powerful_g_dims(fname):
+    """{(k, j): {M: new G dimension}} from a json file {"k,j": {"M": dim}}; keys starting with '_'
+    are comments.  Only powerful M > 1."""
+    if not fname:
+        return {}
+    with open(fname) as F:
+        data = json.load(F)
+    out = {}
+    for w, dims in data.items():
+        if w.startswith('_'):
+            continue
+        k, j = map(int, w.split(','))
+        out[(k, j)] = {}
+        for M, d in dims.items():
+            if M.startswith('_'):
+                continue
+            M, d = int(M), int(d)
+            assert M > 1 and is_powerful(M) and d >= 0, (fname, w, M, d)
+            out[(k, j)][M] = d
+    return out
+
+
+def omf5_G_dim(k, j, M):
+    """The dimension of the forms of type G of omf5_data at level M (num_forms_paramodular's
+    dim_G_forms, without its database query).  A missing file raises (parse_omf5), never 0."""
+    return sum(len(f['field_poly']) - 1 for f in parse_omf5(k, j, M) if f['aut_rep_type'] == 'G')
+
+
+def new_G_dim(k, j, M, powerful_g):
+    """The new G dimension at a level M dividing the level of a space:
+      - M = 1: new_cusp_G_dim of the stored space 2.K.1.k.j.a (level 1 dimensions are theorems;
+        omf5_data has no file for level 1 of the weights other than (3, 0));
+      - M > 1 powerful: from powerful_g (--powerful-g-dims).  omf5_data has '[]' placeholder files
+        at the powerful levels (no lattice there), which would parse as 0: they are never read;
+      - otherwise: omf5_data (a missing file is a SkipLevel).
+    Raises SkipLevel when the value is unknown."""
+    if M == 1:
+        r = db.smf_newspaces.lucky({'label': '2.K.1.%d.%d.a' % (k, j)}, ['new_cusp_G_dim'])
+        if r is None or r.get('new_cusp_G_dim') is None:
+            raise SkipLevel('no stored new_cusp_G_dim of 2.K.1.%d.%d.a for the old forms from level 1' % (k, j))
+        return int(r['new_cusp_G_dim'])
+    if is_powerful(M):
+        d = powerful_g.get((k, j), {}).get(M)
+        if d is None:
+            raise SkipLevel('the new G dimension at the powerful divisor %d is not in --powerful-g-dims for (%d,%d)'
+                            % (M, k, j))
+        return d
+    try:
+        return omf5_G_dim(k, j, M)
+    except FileNotFoundError:
+        raise SkipLevel('no omf5_data file for the divisor %d' % M)
+
+
+def count_old_G(k, j, N, powerful_g):
+    """smf_newspaces_populate.count_old_G_forms with new_G_dim: the sum over the proper divisors M
+    of N of num_level_raise(M, N) * newG(M), the oldforms of type G in K(N)."""
+    return sum(smf_newspaces_populate.num_level_raise(M, N) * new_G_dim(k, j, M, powerful_g)
+               for M in divisors(N) if M != N)
+
+
+def build_space_row(k, j, N, powerful_g):
+    """The smf_newspaces row 2.K.N.k.j.a (without id) as the stored rows of (3, 0) are made:
+    smf_newspaces_populate.create_entries (smf_dims_paramodular; the traces of each type from
+    omf5_data and the Saito-Kurokawa lifts; num_forms; ALdims_G, ALdims_P, ALdims; at a
+    non-squarefree level the G dimensions from omf5_data, the old ones from count_old_G) and its
+    entry_add_columns, then the columns later scripts added: analytic_conductor, level_is_powerful,
+    level_is_prime_square (add_search_columns) and dims_proved False at a square-divisible level
+    (mark_square_levels_conjectural).  traces (the trace form) stays NULL: add_search_columns takes
+    it from smf_hecke_newspace_traces (fill_trace_tables), after add_bad_primes.  At a squarefree
+    level the dimensions are the formula's, checked against omf5_data.  Raises SkipLevel."""
+    entry = smf_dims_paramodular(k, j, N)
+    traces, dim_G_new, al_dims_G = Hecke_Eigenvalues_Traces_paramodular(k, j, N)
+    entry.update(traces)
+    entry['num_forms'], _ = num_forms_paramodular(k, j, N)
+    entry['ALdims_G'] = [int(x) for x in al_dims_G]
+    entry['ALdims_P'] = [0] * len(al_dims_G)
+    for d in divisors(N):
+        if j == 0 and is_squarefree(d):
+            entry['ALdims_P'][cmf_ALdims_index(d, N)] = int(Saito_Kurokawa_new_lift_dim(k, N, al=d))
+    entry['ALdims'] = [x + y for x, y in zip(entry['ALdims_G'], entry['ALdims_P'])]
+    old_G = count_old_G(k, j, N, powerful_g)
+    if not is_squarefree(N):
+        entry['new_cusp_G_dim'] = dim_G_new
+        entry['old_cusp_G_dim'] = old_G
+        entry['cusp_G_dim'] = old_G + dim_G_new
+        entry['cusp_dim'] = entry['cusp_G_dim'] + entry['cusp_P_dim']
+        entry['new_cusp_dim'] = dim_G_new + entry['new_cusp_P_dim']
+        entry['old_cusp_dim'] = entry['cusp_dim'] - entry['new_cusp_dim']
+        assert min(entry['old_cusp_G_dim'], entry['old_cusp_dim'], entry['cusp_G_dim']) >= 0, N
+    else:
+        if entry['new_cusp_G_dim'] != dim_G_new:
+            raise SkipLevel('omf5_data new G dimension %d, the formula %s' % (dim_G_new, entry['new_cusp_G_dim']))
+        if entry['old_cusp_G_dim'] != old_G:
+            raise SkipLevel('old G dimension %d from the divisors, the formula %s' % (old_G, entry['old_cusp_G_dim']))
+    e = smf_newspaces_populate.entry_add_columns(entry, {'id': None})
+    e['level_is_powerful'], e['level_is_prime_square'] = level_flags(N)
+    e['analytic_conductor'] = analytic_conductor('K', N, k, j)
+    e['dims_proved'] = None if is_squarefree(N) else False
+    e['traces'] = None
+    cols = db.smf_newspaces.col_type
+    extra = set(e) - set(cols)
+    assert not extra, (N, extra)
+    e = fill_nulls(e, db.smf_newspaces)
+    return {c: nulls(e.get(c)) for c in cols if c != 'id'}
+
+
+def omf5_type_dims(k, j, N):
+    """{type: dimension} of the forms of omf5_data at level N (G, P, Y, O)."""
+    out = {}
+    for f in parse_omf5(k, j, N):
+        out[f['aut_rep_type']] = out.get(f['aut_rep_type'], 0) + len(f['field_poly']) - 1
+    return out
+
+
+def plan_level(k, j, N, old_labels=False, complete=False, label_map=None, create_spaces=False, powerful_g=None):
     label = '2.K.%d.%d.%d.a' % (N, k, j)
     sp = db.smf_newspaces.lucky({'label': label}, ['id'] + list(db.smf_newspaces.search_cols))
+    new_space = None
     if sp is None:
-        return None, 'no space'
+        if not create_spaces:
+            return None, 'no space'
+        if is_squarefree(N) or is_powerful(N):
+            return None, 'no space, not created: a %s level' % ('squarefree' if is_squarefree(N) else 'powerful')
+        try:
+            new_space = build_space_row(k, j, N, powerful_g or {})
+        except SkipLevel as e:
+            return None, 'no space, not created: %s' % e
+        sp = dict(new_space, id=None)
+        # omf5_data's own Saito-Kurokawa forms against the formula (the P forms loaded are made from
+        # the classical forms, as the formula)
+        o = omf5_type_dims(k, j, N)
+        if o.get('P', 0) != (sp.get('new_cusp_P_dim') or 0):
+            return None, ('no space, not created: omf5_data has Saito-Kurokawa dimension %d, new_cusp_P_dim %s'
+                          % (o.get('P', 0), sp.get('new_cusp_P_dim')))
     rows, hrows = level_rows(k, j, N)
     dims = {t: sum(r['dim'] for r in rows if r['aut_rep_type'] == t) for t in 'GP'}
     if dims['G'] != sp.get('new_cusp_G_dim'):
@@ -319,16 +472,25 @@ def plan_level(k, j, N, old_labels=False, complete=False, label_map=None):
             return None, 'stored space columns differ from the regenerated ones: ' + why
     else:
         matched = {}
+    space_set = {c: v for c, v in space_set.items() if not same(v, sp.get(c))}
+    if new_space is not None and space_set:
+        # the built row has the columns of the forms already: anything else is a bug
+        return None, 'no space, not created: the built row differs from the forms in %s' % sorted(space_set)
     # only for a level that is loaded: the labels and codes as written (or kept, for a stored orbit)
     if label_map is not None:
         label_map.update(level_label_map(rows, new, old, mapping, old_labels, matched, stored))
-    space_set = {c: v for c, v in space_set.items() if not same(v, sp.get(c))}
     new_rows, new_h = relabel(rows, hrows, mapping)
     updates = []
     if space_set:
         updates.append({'table': 'smf_newspaces', 'id': sp['id'], 'label': label, 'set': space_set})
     return {'space': label, 'new': new_rows, 'new_h': new_h, 'updates': updates, 'num_forms': len(rows),
-            'stored_num_forms': sp.get('num_forms'), 'dims': dims, 'stored': len(stored)}, None
+            'stored_num_forms': sp.get('num_forms'), 'dims': dims, 'stored': len(stored),
+            'new_space': new_space}, None
+
+
+def jsonable_row(r):
+    """fix_sk_invalid_lifts.jsonable, keeping the floats (analytic_conductor)."""
+    return {c: (v if isinstance(v, float) else jsonable(v)) for c, v in r.items()}
 
 
 def main():
@@ -339,32 +501,46 @@ def main():
                     help='the labels and codes before the type labels (a load ahead of relabel_by_type)')
     ap.add_argument('--complete', action='store_true',
                     help='at a partly stored level, add only the missing orbits')
+    ap.add_argument('--create-spaces', action='store_true',
+                    help='at a non-squarefree, non-powerful level without a space row, build the row and insert it')
+    ap.add_argument('--powerful-g-dims', metavar='FILE',
+                    help='json {"k,j": {"M": new G dimension}} at the powerful levels M > 1 (for --create-spaces)')
     ap.add_argument('--apply', action='store_true')
     ap.add_argument('levels', nargs='*', type=int)
     a = ap.parse_args()
     k, j = map(int, a.weight.split(','))
     assert (k, j) != (3, 0) and weight_folder(k, j), "no omf5_data folder for the weight %s" % a.weight
+    powerful_g = load_powerful_g_dims(a.powerful_g_dims)
+    if a.create_spaces:
+        print("new G dimensions at the powerful levels for (%d,%d): %s"
+              % (k, j, sorted(powerful_g.get((k, j), {}).items()) or 'none given'))
     levels = a.levels or levels_of(k, j)
     plans, skipped, label_map = [], {}, {}
     for N in levels:
-        plan, why = plan_level(k, j, N, a.old_labels, a.complete, label_map)
+        plan, why = plan_level(k, j, N, a.old_labels, a.complete, label_map, a.create_spaces, powerful_g)
         if plan is None:
             skipped[N] = why
             if why != 'no space':
                 print("level %d: %s" % (N, why if why.startswith('already') else 'SKIPPED, ' + why), flush=True)
             continue
         plans.append(plan)
-        print("%s: %d new forms (%d hecke_nf, %d stored), dims %s, space columns %s, num_forms %s -> %d"
-              % (plan['space'], len(plan['new']), len(plan['new_h']), plan['stored'], plan['dims'],
-                 sorted(c for u in plan['updates'] for c in u['set']), plan['stored_num_forms'], plan['num_forms']),
-              flush=True)
+        print("%s%s: %d new forms (%d hecke_nf, %d stored), dims %s, space columns %s, num_forms %s -> %d"
+              % (plan['space'], ' (new space)' if plan['new_space'] else '', len(plan['new']), len(plan['new_h']),
+                 plan['stored'], plan['dims'], sorted(c for u in plan['updates'] for c in u['set']),
+                 plan['stored_num_forms'], plan['num_forms']), flush=True)
+        s = plan['new_space']
+        if s:
+            print("    new space: new G %s, old G %s, P new %s old %s, cusp %s (new %s, old %s), num_forms %s, ALdims %s"
+                  % (s['new_cusp_G_dim'], s['old_cusp_G_dim'], s['new_cusp_P_dim'], s['old_cusp_P_dim'],
+                     s['cusp_dim'], s['new_cusp_dim'], s['old_cusp_dim'], s['num_forms'], s['ALdims']), flush=True)
     new = [r for p in plans for r in p['new']]
     new_h = [r for p in plans for r in p['new_h']]
     updates = [u for p in plans for u in p['updates']]
+    spaces = [jsonable_row(p['new_space']) for p in plans if p['new_space']]
     num_forms = {p['space']: p['num_forms'] for p in plans}
-    print("weight (%d,%d): %d levels, %d new smf_newforms rows, %d new smf_hecke_nf rows, %d updates, num_forms in %d spaces; "
-          "%d levels without a space, %d skipped"
-          % (k, j, len(plans), len(new), len(new_h), len(updates), len(num_forms),
+    print("weight (%d,%d): %d levels, %d new smf_newspaces rows, %d new smf_newforms rows, %d new smf_hecke_nf rows, "
+          "%d updates, num_forms in %d spaces; %d levels without a space, %d skipped"
+          % (k, j, len(plans), len(spaces), len(new), len(new_h), len(updates), len(num_forms),
              sum(1 for w in skipped.values() if w == 'no space'),
              sum(1 for w in skipped.values() if w not in ('no space', 'already stored, checked'))))
     print("labels: %s" % ('old (before the type labels)' if a.old_labels else 'by type'))
@@ -372,9 +548,19 @@ def main():
                        ('label_map', label_map), ('skipped', skipped)):
         with open('%s_%s.json' % (a.datafile, name), 'w') as F:
             json.dump(jsonable(data), F)
+    with open('%s_spaces.json' % a.datafile, 'w') as F:
+        json.dump(spaces, F)
+    if spaces:
+        labels = [r['label'] for r in spaces]
+        codes = [r['hecke_orbit_code'] for r in spaces]
+        assert not db.smf_newspaces.count({'label': {'$in': labels}}), "a new space label is stored"
+        assert not db.smf_newspaces.count({'hecke_orbit_code': {'$in': codes}}), "a new space code is stored"
     if not a.apply:
         print("dry run; pass --apply to write")
         return
+    # the new spaces first (every row with the same keys); delete them by label to undo
+    if spaces:
+        db.smf_newspaces.insert_many(spaces, restat=False)
     for u in updates:
         db[u['table']].update({'id': u['id']}, jsonable(u['set']), restat=False)
     # the new rows: delete them by label to undo

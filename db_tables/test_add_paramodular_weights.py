@@ -4,8 +4,13 @@ no database query.  From the lmfdb root (lmfdb must import; any config):
 
     sage -python -m smf_lmfdb.db_tables.test_add_paramodular_weights
 """
+import json
+import os
+import tempfile
+
 from smf_lmfdb.db_tables.add_paramodular_weights import (completion_numbering, label_scheme, level_label_map,
-                                                         match_stored, merge_space_lists, relabel)
+                                                         load_powerful_g_dims, match_stored, merge_space_lists,
+                                                         new_G_dim, relabel, SkipLevel)
 from smf_lmfdb.db_tables.common_populate import make_orbit_code, number_by_type, old_numbering
 
 K, J, N = 16, 0, 2
@@ -117,6 +122,28 @@ def test_merge_space_lists():
     assert why is None and out == {'cusp_G_lambda_p': [None, 5, 7]}
     out, why = merge_space_lists({'cusp_P_lambda_p': [None, 9, 12]}, {'cusp_P_lambda_p': [3, 9, 11]})
     assert out is None and 'cusp_P_lambda_p[2]' in why
+
+
+def test_powerful_g_dims():
+    # a powerful divisor comes from the file only: a missing one is a skip, never 0 (omf5_data has
+    # '[]' placeholder files there); the shipped file has (4,0) only, without 49
+    fd, fn = tempfile.mkstemp(suffix='.json')
+    with os.fdopen(fd, 'w') as F:
+        json.dump({'_comment': 'x', '4,0': {'4': 0, '8': 1}}, F)
+    pg = load_powerful_g_dims(fn)
+    os.remove(fn)
+    assert pg == {(4, 0): {4: 0, 8: 1}}
+    assert new_G_dim(4, 0, 4, pg) == 0 and new_G_dim(4, 0, 8, pg) == 1
+    for k, j, M in ((4, 0, 49), (3, 2, 4), (4, 2, 9)):
+        try:
+            new_G_dim(k, j, M, pg)
+        except SkipLevel as e:
+            assert 'powerful divisor %d' % M in str(e)
+        else:
+            raise AssertionError((k, j, M))
+    shipped = load_powerful_g_dims(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                'paramodular_powerful_G_dims.json'))
+    assert set(shipped) == {(4, 0)} and 49 not in shipped[(4, 0)]
 
 
 if __name__ == '__main__':
