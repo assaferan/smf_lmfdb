@@ -36,12 +36,13 @@ the regenerated list lacks (NULL, such as the Saito-Kurokawa sums at p | N) keep
 value, and a level where a stored value differs from a regenerated one is skipped.  Every
 skipped level is listed with its reason; none raises.
 
-Levels without a space.  Skipped ('no space'), unless --create-spaces: then at a non-squarefree,
-non-powerful level the smf_newspaces row is built as the stored rows of weight (3, 0) at such
+Levels without a space.  Skipped ('no space'), unless --create-spaces: then at a non-powerful
+level N > 1 the smf_newspaces row is built as the stored rows of weight (3, 0) at such
 levels (build_space_row: smf_newspaces_populate.create_entries and entry_add_columns, with the
 columns added later: analytic_conductor, level_is_powerful, level_is_prime_square, dims_proved
-False; traces NULL), checked like a stored space, written to PREFIX_spaces.json and inserted before
-the forms.  The old G dimension is the sum over the proper divisors M of num_level_raise(M, N)
+False at a non-squarefree level and NULL at a squarefree one, as stored; traces NULL), checked
+like a stored space, written to PREFIX_spaces.json and inserted before the forms.  At a
+squarefree level the dimensions are the formula's, checked against omf5_data.  The old G dimension is the sum over the proper divisors M of num_level_raise(M, N)
 times the new G dimension at M: from omf5_data, from the stored space 2.K.1.k.j.a at M = 1, and
 from --powerful-g-dims FILE (json {"k,j": {"M": dim}}, e.g. paramodular_powerful_G_dims.json) at
 a powerful M > 1, where omf5_data has only empty placeholder files.  A level with a divisor whose
@@ -405,8 +406,8 @@ def plan_level(k, j, N, old_labels=False, complete=False, label_map=None, create
     if sp is None:
         if not create_spaces:
             return None, 'no space'
-        if is_squarefree(N) or is_powerful(N):
-            return None, 'no space, not created: a %s level' % ('squarefree' if is_squarefree(N) else 'powerful')
+        if N == 1 or is_powerful(N):
+            return None, 'no space, not created: %s' % ('level 1 (add_level1_scalar.py)' if N == 1 else 'a powerful level')
         try:
             new_space = build_space_row(k, j, N, powerful_g or {})
         except SkipLevel as e:
@@ -497,7 +498,7 @@ def main():
     ap.add_argument('--complete', action='store_true',
                     help='at a partly stored level, add only the missing orbits')
     ap.add_argument('--create-spaces', action='store_true',
-                    help='at a non-squarefree, non-powerful level without a space row, build the row and insert it')
+                    help='at a non-powerful level N > 1 without a space row, build the row and insert it (at a squarefree level the dimensions are the formula\'s, checked against omf5_data)')
     ap.add_argument('--powerful-g-dims', metavar='FILE',
                     help='json {"k,j": {"M": new G dimension}} at the powerful levels M > 1 (for --create-spaces)')
     ap.add_argument('--apply', action='store_true')
