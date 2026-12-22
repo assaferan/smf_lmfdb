@@ -1,5 +1,5 @@
 {
- "_comment": "New G (non-lift) dimensions of S_{k,j}(K(M)) at the powerful levels M > 1, for add_paramodular_weights.py --create-spaces --powerful-g-dims (omf5_data has no data at these levels). Each value is proved: the Jacobi restriction upper bound equals the lift lower bound (Saito-Kurokawa for j = 0; there are no lifts for j > 0, so a kernel of dimension 0 is needed). A level missing here is unknown, and the levels it divides are skipped. (4,0): 49 open (Jacobi restriction allows up to 2 non-lifts). (3,2): 27 and 32 open (kernel dimension 1, every proper divisor has zero cusp space), 49 open (kernel dimension 3). (4,2): 16, 25, 27, 49 open (kernel dimensions 1, 3, 6, 21).",
+ "_comment": "New G (non-lift) dimensions of S_{k,j}(K(M)) at the powerful levels M > 1, for add_paramodular_weights.py --create-spaces --powerful-g-dims (omf5_data has no data at these levels). Each value is proved: the Jacobi restriction upper bound equals the lift lower bound (Saito-Kurokawa for j = 0; there are no lifts for j > 0, so a kernel of dimension 0 is needed). A level missing here is unknown, and the levels it divides are skipped. (4,0): 49 open (Jacobi restriction allows up to 2 non-lifts). (3,2): 27 and 32 open (kernel dimension 1, every proper divisor has zero cusp space), 49 open (kernel dimension 3). (4,2): 16, 25, 27, 49 open (kernel dimensions 1, 3, 6, 21). For j = 0 the lower bound is the Saito-Kurokawa lifts plus the old G forms from the proper divisors. (5,0)-(10,0) at levels 4, 8, 9 (Fourier-Jacobi bound M = 7): open are (8,0) 9 (new G <= 1), (9,0) 8 and 9 (<= 1, 2), (10,0) 8 and 9 (<= 2, 3), and level 4 from (11,0) on (<= 1 at k = 11).",
  "4,0": {
   "4": 0,
   "8": 0,
@@ -20,5 +20,30 @@
   "4": 0,
   "8": 0,
   "9": 0
+ },
+ "5,0": {
+  "4": 0,
+  "8": 0,
+  "9": 0
+ },
+ "6,0": {
+  "4": 0,
+  "8": 0,
+  "9": 0
+ },
+ "7,0": {
+  "4": 0,
+  "8": 0,
+  "9": 0
+ },
+ "8,0": {
+  "4": 0,
+  "8": 0
+ },
+ "9,0": {
+  "4": 0
+ },
+ "10,0": {
+  "4": 0
  }
 }
