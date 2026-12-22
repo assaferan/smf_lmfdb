@@ -143,7 +143,8 @@ def test_powerful_g_dims():
             raise AssertionError((k, j, M))
     shipped = load_powerful_g_dims(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                 'paramodular_powerful_G_dims.json'))
-    assert set(shipped) == {(4, 0), (3, 2), (4, 2)}
+    assert set(shipped) == {(4, 0), (3, 2), (4, 2)} | {(k, 0) for k in range(5, 11)}
+    assert set(shipped[(8, 0)]) == {4, 8} and set(shipped[(9, 0)]) == set(shipped[(10, 0)]) == {4}
     assert 49 not in shipped[(4, 0)] and not {27, 32, 49} & set(shipped[(3, 2)])
 
 
