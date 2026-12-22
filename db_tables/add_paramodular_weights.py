@@ -488,11 +488,6 @@ def plan_level(k, j, N, old_labels=False, complete=False, label_map=None, create
             'new_space': new_space}, None
 
 
-def jsonable_row(r):
-    """fix_sk_invalid_lifts.jsonable, keeping the floats (analytic_conductor)."""
-    return {c: (v if isinstance(v, float) else jsonable(v)) for c, v in r.items()}
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--weight', required=True, help='k,j')
@@ -536,7 +531,7 @@ def main():
     new = [r for p in plans for r in p['new']]
     new_h = [r for p in plans for r in p['new_h']]
     updates = [u for p in plans for u in p['updates']]
-    spaces = [jsonable_row(p['new_space']) for p in plans if p['new_space']]
+    spaces = [jsonable(p['new_space']) for p in plans if p['new_space']]
     num_forms = {p['space']: p['num_forms'] for p in plans}
     print("weight (%d,%d): %d levels, %d new smf_newspaces rows, %d new smf_newforms rows, %d new smf_hecke_nf rows, "
           "%d updates, num_forms in %d spaces; %d levels without a space, %d skipped"
