@@ -126,7 +126,7 @@ def test_merge_space_lists():
 
 def test_powerful_g_dims():
     # a powerful divisor comes from the file only: a missing one is a skip, never 0 (omf5_data has
-    # '[]' placeholder files there); the shipped file has (4,0) only, without 49
+    # '[]' placeholder files there); the shipped file leaves out the open levels
     fd, fn = tempfile.mkstemp(suffix='.json')
     with os.fdopen(fd, 'w') as F:
         json.dump({'_comment': 'x', '4,0': {'4': 0, '8': 1}}, F)
@@ -143,7 +143,8 @@ def test_powerful_g_dims():
             raise AssertionError((k, j, M))
     shipped = load_powerful_g_dims(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                 'paramodular_powerful_G_dims.json'))
-    assert set(shipped) == {(4, 0)} and 49 not in shipped[(4, 0)]
+    assert set(shipped) == {(4, 0), (3, 2), (4, 2)}
+    assert 49 not in shipped[(4, 0)] and not {27, 32, 49} & set(shipped[(3, 2)])
 
 
 if __name__ == '__main__':
