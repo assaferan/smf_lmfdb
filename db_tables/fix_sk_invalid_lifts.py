@@ -61,8 +61,8 @@ def jsonable(x):
         return [jsonable(y) for y in x]
     if isinstance(x, dict):
         return {k: jsonable(v) for k, v in x.items()}
-    if x is None or isinstance(x, (bool, str)):
-        return x
+    if x is None or isinstance(x, (bool, str, float)):
+        return x     # a float (e.g. analytic_conductor) stays one: int() would truncate it
     try:
         return int(x)
     except (TypeError, ValueError):
