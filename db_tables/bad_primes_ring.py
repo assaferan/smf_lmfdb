@@ -102,7 +102,7 @@ def enlarge(D, f, h, ring, local, an_el, weight=(3, 0)):
             break
         M = closure(M + [v], mult); nb = j
     assert len(M) == d and vol(M) == vol(H)
-    if f['hecke_ring_index_factorization'] is None:
+    if f.get("hecke_ring_index_factorization") is None:
         # the index is unknown (disc(H) not factored): it stays NULL
         old_index = new_index = None
     else:
