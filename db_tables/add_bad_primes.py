@@ -125,6 +125,15 @@ class Sources:
             for cond, L in data.items():
                 for pos, f in enumerate(L):
                     key = (cond, pos)
+                    if os.path.exists(full) and forms.get(key, {}).get('poly') != poly_of(f['field_poly']):
+                        # the full run and the sweep may come from different omf5 commits, which can list
+                        # the forms of a conductor in different orders (non-squarefree levels): match by
+                        # the field polynomial (the field's generator is the same eigenvalue), if unique
+                        same = [kk for kk, g in forms.items()
+                                if kk[0] == cond and g['poly'] == poly_of(f['field_poly'])]
+                        mine = [q for q, g in enumerate(L) if poly_of(g['field_poly']) == poly_of(f['field_poly'])]
+                        assert len(same) == 1 and len(mine) == 1, (D, p, key, 'no unique form of this field', len(same), len(mine))
+                        key = same[0]
                     if key not in forms:
                         forms[key] = {'cond': cond, 'pos': pos, 'type': None, 'poly': poly_of(f['field_poly']),
                                       'K': field(f['field_poly']), 'good': {}, 'bad': {}}
