@@ -151,8 +151,11 @@ def classify(rows, cm):
                 else:
                     rec.update(group=None, status='unconfirmed', note='%s for chi_%d; source not confirmed' % (test, D))
                     break
+        elif t == 'Y' and len(srcs) != 2:
+            # e.g. the Gamma[2] lifts of weight (2, j) 2.P.2.2.16.a.a and 2.P.2.2.20.a.a list one
+            # source; their group (SU(2)xSU(2), or the diagonal SU(2) if L = L(g, s)^2) is not decided
+            rec.update(group=None, status='unconfirmed', note='Yoshida lift with %d source forms: %s' % (len(srcs), srcs))
         elif t == 'Y':
-            assert len(srcs) == 2, r['label']
             ncm = sum(bool(cm[s]) for s in srcs)
             if ncm == 0:
                 rec['group'] = group(w, 'B.1.1a')
