@@ -73,7 +73,7 @@ def enlarge(D, f, h, ring, local, an_el, weight=(3, 0)):
             continue
         a = K.gen()
         Bo = [sum(QQ(n) * a**i for i, n in enumerate(nums)) / den for nums, den in zip(e['hecke_ring_numerators'], e['hecke_ring_denominators'])]
-        el = lambda v: None if v == 'NULL' else sum(QQ(c) * b for c, b in zip(v, Bo))
+        el = lambda v, Bo=Bo: None if v == 'NULL' else sum(QQ(c) * b for c, b in zip(v, Bo))   # bind Bo now: a later entry may share the field polynomial
         lp = {q: el(v) for q, v in zip(PS100, e['lambda_p']) if D % q}
         if all(lp.get(q) == good_lam[q] for q in good_lam if lp.get(q) is not None) and sum(1 for q in good_lam if lp.get(q) is not None) >= 3:
             cands.append((e, el))
