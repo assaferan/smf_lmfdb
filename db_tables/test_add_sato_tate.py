@@ -47,7 +47,21 @@ def test_conjugate_yoshida():
     assert classify([r], {'4.22.a.a': True}, {'4.22.a.a': orbit})['2.P.2.2.20.a.a']['group'] is None
 
 
+def test_provisional_types():
+    # P, Q, F are written with the provisional groups of LMFDB/lmfdb #7300
+    cm = {'1.20.a.a': False, '9.20.a.a': True, '1.12.a.a': False}
+    rows = [row('2.K.1.10.0.a.a', 'P', [10, 0], ['1/20/a/a']),
+            row('2.K.9.10.0.a.a', 'P', [10, 0], ['9/20/a/a']),
+            row('2.K.1.8.0.a.q', 'Q', [8, 0], ['1/12/a/a']),
+            row('2.P.2.4.0.a.f', 'F', [4, 0], [])]
+    res = classify(rows, cm)
+    got = {k: (v['group'], v['status']) for k, v in res.items()}
+    assert got == {'2.K.1.10.0.a.a': ('17.4.G.1.1a', 'write'), '2.K.9.10.0.a.a': ('17.4.H.2.1a', 'write'),
+                   '2.K.1.8.0.a.q': ('13.4.E.1.1a', 'write'), '2.P.2.4.0.a.f': ('5.4.I.1.1a', 'write')}, got
+
+
 if __name__ == '__main__':
     test_yoshida()
     test_conjugate_yoshida()
-    print("2 tests passed")
+    test_provisional_types()
+    print("3 tests passed")
