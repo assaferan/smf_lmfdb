@@ -125,8 +125,20 @@ def group(w, key):
     return '%d.4.%s' % (w, key)
 
 
-def classify(rows, cm):
-    """ label -> {'group', 'type', 'status', 'note'}; status is 'write', 'proposal' or 'unconfirmed' """
+def conjugate_pair(row, orbit):
+    """ True if the lift's spin traces are the traces of one classical Hecke orbit {f, f^sigma} of
+    dimension 2 without inner twists, at every prime where both are known (at least 10) """
+    if not orbit or orbit['dim'] != 2 or orbit['inner_twist_count'] != 1:
+        return False
+    lam, tr = row.get('trace_lambda_p') or [], orbit.get('traces') or []
+    ps = [p for p in prime_range(10**4)[:len(lam)] if p <= len(tr)]
+    return len(ps) >= 10 and all(lam[i] == tr[p - 1] for i, p in enumerate(ps))
+
+
+def classify(rows, cm, orbits=None):
+    """ label -> {'group', 'type', 'status', 'note'}; status is 'write', 'proposal' or 'unconfirmed'.
+    orbits: classical label -> {'dim', 'inner_twist_count', 'traces'} for the single sources of Yoshida lifts """
+    orbits = orbits or {}
     out = {}
     for r in rows:
         t, w = r['aut_rep_type'], motivic_weight(r['weight'])
@@ -151,9 +163,12 @@ def classify(rows, cm):
                 else:
                     rec.update(group=None, status='unconfirmed', note='%s for chi_%d; source not confirmed' % (test, D))
                     break
+        elif t == 'Y' and len(srcs) == 1 and not cm[srcs[0]] and conjugate_pair(r, orbits.get(srcs[0])):
+            # e.g. the Gamma[2] lifts 2.P.2.2.16.a.a and 2.P.2.2.20.a.a of weight (2, j): the source is
+            # the orbit 4.18.a.a (4.22.a.a) of dimension 2, L = L(f, s) L(f^sigma, s), and f^sigma is not
+            # a twist of f, so the group is SU(2)xSU(2) as for two sources
+            rec.update(group=group(w, 'B.1.1a'), note='sources f, f^sigma in the orbit %s' % srcs[0])
         elif t == 'Y' and len(srcs) != 2:
-            # e.g. the Gamma[2] lifts of weight (2, j) 2.P.2.2.16.a.a and 2.P.2.2.20.a.a list one
-            # source; their group (SU(2)xSU(2), or the diagonal SU(2) if L = L(g, s)^2) is not decided
             rec.update(group=None, status='unconfirmed', note='Yoshida lift with %d source forms: %s' % (len(srcs), srcs))
         elif t == 'Y':
             ncm = sum(bool(cm[s]) for s in srcs)
@@ -187,7 +202,9 @@ def main(datafile='smf_sato_tate', apply=False, backup=None):
     labels = sorted({s for r in rows for s in classical_labels(r)})
     cm = {f['label']: f['is_cm'] for f in db.mf_newforms.search({'label': {'$in': labels}}, ['label', 'is_cm'])}
     assert len(cm) == len(labels), "classical forms not found: %s" % sorted(set(labels) - set(cm))[:5]
-    res = classify(rows, cm)
+    single = sorted({classical_labels(r)[0] for r in rows if r['aut_rep_type'] == 'Y' and len(classical_labels(r)) == 1})
+    orbits = {f['label']: f for f in db.mf_newforms.search({'label': {'$in': single}}, ['label', 'dim', 'inner_twist_count', 'traces'])}
+    res = classify(rows, cm, orbits)
 
     summary = Counter((v['type'], v['group'].split('.', 2)[2] if v['group'] else None, v['status']) for v in res.values())
     print("%d rows of smf_newforms; column present: %s" % (len(rows), COL in table.search_cols))

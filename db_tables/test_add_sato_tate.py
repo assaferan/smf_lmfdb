@@ -26,6 +26,28 @@ def test_yoshida():
     assert '1 source forms' in one['note'], one
 
 
+def test_conjugate_yoshida():
+    # 2.P.2.2.20.a.a: lambda_p = a_p(f) + a_p(f^sigma) for the orbit 4.22.a.a of dimension 2
+    tr = [0] * 100
+    lam = [0, 65640, 13689324, -260508080, 145435963320, 1428900417340, 1840620576420, -16780743928568,
+           -319691925426960, 3742111775766492, 112042353462592]
+    for p, v in zip([2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31], lam):
+        tr[p - 1] = v
+    r = row('2.P.2.2.20.a.a', 'Y', [2, 20], ['4/22/a/a'])
+    r['trace_lambda_p'] = lam
+    orbit = {'dim': 2, 'inner_twist_count': 1, 'traces': tr}
+    cm = {'4.22.a.a': False}
+    res = classify([r], cm, {'4.22.a.a': orbit})['2.P.2.2.20.a.a']
+    assert (res['group'], res['status']) == ('21.4.B.1.1a', 'write'), res
+    for bad in [dict(orbit, dim=1), dict(orbit, inner_twist_count=2), dict(orbit, traces=tr[:20])]:
+        res = classify([r], cm, {'4.22.a.a': bad})['2.P.2.2.20.a.a']
+        assert res['group'] is None and res['status'] == 'unconfirmed', (bad['dim'], res)
+    r['trace_lambda_p'] = lam[:-1] + [lam[-1] + 1]
+    assert classify([r], cm, {'4.22.a.a': orbit})['2.P.2.2.20.a.a']['group'] is None
+    assert classify([r], {'4.22.a.a': True}, {'4.22.a.a': orbit})['2.P.2.2.20.a.a']['group'] is None
+
+
 if __name__ == '__main__':
     test_yoshida()
-    print("1 test passed")
+    test_conjugate_yoshida()
+    print("2 tests passed")
