@@ -24,8 +24,9 @@ Labels are those of lmfdb/sato_tate_groups (w.4.X.n.ia; see st4_data there).
   F  the trivial group, w.4.I.1.1a.
 
 The letters G, H, I (and the use of these groups for non-tempered representations) are a
-proposal that the maintainers of the Sato-Tate group data have not agreed to, so only the
-types G and Y are written.  All characters are trivial (char_order 1); the script stops
+proposal that the maintainers of the Sato-Tate group data have not agreed to yet (LMFDB/lmfdb
+#7300, which serves their pages).  The types P, Q and F are written with these provisional
+groups; if the decision differs, rerun this script with the agreed labels, or set them to NULL.  All characters are trivial (char_order 1); the script stops
 otherwise.
 
 Dry run: writes PREFIX.json (label -> group, type, status, note), PREFIX.txt (the
@@ -49,8 +50,9 @@ from smf_lmfdb.db_tables.fix_sk_traces import write_update_file
 
 COL = 'sato_tate_group'
 DESC = ('Label of the Sato-Tate group (a subgroup of USp(4) of weight 2k+j-3, see the Sato-Tate group pages): that of '
-        'the Arthur parameter with the Arthur SL(2) forgotten; set for the types G and Y, NULL where not known')
-WRITE_TYPES = ('G', 'Y')
+        'the Arthur parameter with the Arthur SL(2) forgotten; for the types P, Q and F (non-tempered) the groups '
+        'are provisional; NULL where not known')
+WRITE_TYPES = ('G', 'Y', 'P', 'Q', 'F')
 
 # Sources of the self-twists of type G, found with Magma (HilbertCuspForms of weight [2,4] over
 # Q(sqrt D), level of norm N/D^2): the unique newform F of the space has
