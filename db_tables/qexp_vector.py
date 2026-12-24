@@ -13,8 +13,10 @@ Sym^2: M(T)|T(q) = M(qT) + q^(2k+j-3) M(T/q) + q^(k-2) sum_U adj(U)^T M(U^T T U 
 {[[q, iN], [0, 1]] : i mod q} u {[[1, 0], [0, q]]}), checked to preserve the span; eigenvectors of a
 combination with squarefree characteristic polynomial; each matched to the one db orbit of
 2.K.N.k.2.a with the same Hecke eigenvalues (an eigenvector matching none is an oldform, reported);
-normalized as qexp_from_eigenforms.normalize does (content over all the components).  Eigenspaces of
-dimension > 1 (oldforms) are reported and skipped.  Writes the input of stage 2.
+normalized as qexp_from_eigenforms.normalize does (content over all the components).  An eigenspace of
+dimension > 1 (a newform and old forms with the same eigenvalues there) is split by a further T(q)
+determined on it, first at the q || N (hecke_bad: Poor-Shurman-Yuen, arXiv:2302.00764, Lemma 4.4),
+then at good q >= 7; if none splits it, it is reported and skipped.  Writes the input of stage 2.
 
 Stage 2:
 
@@ -50,7 +52,7 @@ from qexp_from_eigenforms import NUMERIC_MAX  # noqa: E402
 import qexp_from_eigenforms as Q  # noqa: E402
 from cypari2.handle_error import PariError  # noqa: E402
 from cysignals.alarm import AlarmInterrupt  # noqa: E402
-from sage.all import QQ, ZZ, Matrix, vector, NumberField, PolynomialRing, lcm, gcd, prime_range  # noqa: E402
+from sage.all import QQ, ZZ, Matrix, vector, NumberField, PolynomialRing, lcm, gcd, prime_range, xgcd  # noqa: E402
 
 
 def box(N, prec):
@@ -293,16 +295,102 @@ def hecke(q, g, t, N, k, R=QQ):
     return s
 
 
+_REPS = {}
+
+
+def coeff_cls(g, T, N, k, R=QQ):
+    """M(T) for any index: from the box (coeff), or through its class, M(T) = det(U)^k U^T M(rep) U
+    with T = U^T rep U and rep the representative in the box (qexp_classes.class_transform); None if
+    the class has no index in the box."""
+    x = coeff(g, T, N, R)
+    if x is not None:
+        return x
+    n, r, m = int(T[0, 0]), int(2 * T[0, 1]), int(T[1, 1]) // N
+    if N not in _REPS:
+        _REPS[N] = level_classes(N, P)[1]
+    qf, tag, _ = reduce_signed_fast((n, r, m), N)
+    rep = _REPS[N].get((tuple(int(z) for z in qf), (int(tag[0]), int(tag[1]))))
+    if rep is None:
+        return None
+    U = Matrix(QQ, class_transform((n, r, m), rep, N))
+    return U.det()**k * U.transpose() * g.get(rep, Matrix(R, 2, 2)) * U
+
+
+def hecke_bad(q, g, t, N, k, R=QQ):
+    """(T(q) g)(t) for q || N: Lemma 4.4 of Poor-Shurman-Yuen, arXiv:2302.00764 (as
+    qexp_from_eigenforms._bad_images), carried to Sym^2 as hecke does,
+        M(T)|T(q) = M(qT) + q^(k-2) sum_x adj(U)^T M(T[U] / q) adj(U), U = [[1, 0], [-x, q]]
+                  + q^(k-2) sum_y adj(U)^T M(T[U] / q) adj(U), U = [[q, N M y], [0, 1]]
+                  + q^(2k+j-3) M(T / q) + q^(k-3) e adj(U)^T M(T[U] / q) adj(U), U = [[a q, N], [c, q]],
+    T[U] = U^T T U, M = (N/q)^(-1) mod q, a q - c N/q = 1, e = q - 1 if q | r and -1 otherwise.
+    Most images leave the box: they are read through their classes (coeff_cls).  Checked at level
+    70, weight (4, 2): T(2), T(5), T(7) give the db's lambda_2, lambda_5, lambda_7 of 2.K.70.4.2.a.a,
+    .b and .c, and make the level-raised old form an eigenvector (level_raise)."""
+    n, r, m = t
+    T = Matrix(QQ, [[n, QQ(r) / 2], [QQ(r) / 2, N * m]])
+    M = ZZ(N // q).inverse_mod(q)
+    _, a, c = xgcd(ZZ(q), ZZ(N // q))
+    c = -c
+    s = coeff_cls(g, q * T, N, k, R)
+    b = coeff_cls(g, T / q, N, k, R)
+    if s is None or b is None:
+        return None
+    s = s + q**(2 * k + J - 3) * b
+    terms = [(QQ(q)**(k - 2), Matrix(ZZ, [[1, 0], [-x, q]])) for x in range(q)]
+    terms += [(QQ(q)**(k - 2), Matrix(ZZ, [[q, N * M * y], [0, 1]])) for y in range(q)]
+    terms.append((((q - 1) if r % q == 0 else -1) * QQ(q)**(k - 3), Matrix(ZZ, [[a * q, N], [c, q]])))
+    for w, U in terms:
+        x = coeff_cls(g, U.transpose() * T * U / q, N, k, R)
+        if x is None:
+            return None
+        A = U.adjugate()
+        s += w * A.transpose() * x * A
+    return s
+
+
+def hecke_any(q, g, t, N, k, R=QQ):
+    """T(q) at a good q (hecke) or at q || N (hecke_bad); q^2 | N is not implemented."""
+    if N % q:
+        return hecke(q, g, t, N, k, R)
+    assert N % (q * q), "T(%d) at level %d: q^2 | N is not implemented" % (q, N)
+    return hecke_bad(q, g, t, N, k, R)
+
+
+def level_raise(G, p, N, k):
+    """The old form at level p N (p prime to N) from the level-N form G (both {(n, r, m): M(T)}, the
+    level-pN box from that of G): Roberts-Schmidt theta, through the Jacobi operator V_p on the
+    Fourier-Jacobi coefficients (as weilrep's ParamodularForm.level_raising_operator_1),
+        M'(n, r, m) = A^T M_G(p n, r, m) A + p^(k+j-1) M_G(n/p, r/p, m),  A = diag(1, p),
+    the second term only if p | n and p | r (the factors from det^k Sym^j of diag(p, 1) and the sum
+    over b mod p of V_p).  At level 70, weight (4, 2), from 2.K.35.4.2.a.c: in the span of the
+    lambda_3 = -19 eigenspaces of both Fricke signs at the 5375 indices of the box with p n + m < 16;
+    its Fricke +1 part is the old form sharing lambda_3 = -19 with 2.K.70.4.2.a.b.
+    Indices where M_G(p n, r, m) is outside G's box are left out."""
+    Ad = Matrix(QQ, [[1, 0], [0, p]])
+    Z = Matrix(QQ, 2, 2)
+    out = {}
+    for (n, r, m) in box(p * N, P):
+        if p * n + m >= P:
+            continue
+        x = Ad.transpose() * G.get((p * n, r, m), Z) * Ad
+        if n % p == 0 and r % p == 0:
+            x = x + p**(k + J - 1) * G.get((n // p, r // p, m), Z)
+        if x != Z:
+            out[(n, r, m)] = x
+    return out
+
+
 def vec(M):
     return [M[0, 0], M[0, 1], M[1, 1]]
 
 
 def hecke_matrix(q, forms, N, k):
-    """A with (form_i)|T(q) = sum_j A[i, j] form_j on every index whose images are in the box."""
+    """A with (form_i)|T(q) = sum_j A[i, j] form_j on every index whose images are known (good q:
+    in the box; q || N: in a class of the box)."""
     idx = sorted(set().union(*[set(g) for g in forms]))
     good = []
     for t in idx:
-        hs = [hecke(q, g, t, N, k) for g in forms]
+        hs = [hecke_any(q, g, t, N, k) for g in forms]
         if all(h is not None for h in hs):
             good.append((t, hs))
     X = Matrix(QQ, [sum([vec(g.get(t, Matrix(QQ, 2, 2))) for t, _ in good], []) for g in forms])
@@ -562,13 +650,16 @@ def eigenforms_from_db(N, k, forms, primes=(2, 3, 5, 7, 11, 13, 17, 19, 23), fri
 
 def _split_eigenspace(N, k, forms, Ker, K, primes=(7, 11, 13, 17, 19, 23)):
     """[(K2, cvec, {q: lambda_q})]: the eigenvectors (coordinates on forms) of a T(q) determined on the
-    subspace Ker, for the first q prime to N that is determined there and not scalar."""
+    subspace Ker, for the first q that is determined there and not scalar: first the q || N (hecke_bad;
+    their images are read through the classes, so they are determined where a good q >= 7 is not:
+    2.K.70.4.2.a.b and the old form from 2.K.35.4.2.a.c, both lambda_3 = -19 and Fricke +1, are
+    split by T(2)), then the good q in primes.  An eigenvector is kept only if it matches a db orbit
+    on every eigenvalue found (match), so an old form is still reported as one."""
     V = Ker.basis_matrix()
     sub = [{t: sum((V[j, i] * forms[i][t] for i in range(len(forms)) if V[j, i] and t in forms[i]), Matrix(QQ, 2, 2))
             for t in set().union(*[set(forms[i]) for i in range(len(forms)) if V[j, i]])} for j in range(V.nrows())]
-    for q in primes:
-        if N % q == 0:
-            continue
+    bad = [q for q in prime_range(N + 1) if N % q == 0 and N % (q * q)]
+    for q in bad + [q for q in primes if N % q]:
         try:
             Aq, u = hecke_matrix(q, sub, N, k)
         except AssertionError:
