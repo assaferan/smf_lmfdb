@@ -2,7 +2,9 @@
 Fill analytic_conductor where it is NULL but defined: the rows of smf_newforms and smf_newspaces
 loaded after add_search_columns ran (family K at any level, families P and S at level 1).  The
 value is add_search_columns.analytic_conductor; rows where it is NULL by definition (P at level 2,
-S at level > 1, k + j/2 <= 1) are left alone, and no stored value is changed.
+S at level > 1, k + j/2 <= 1) are left alone.  A stored value that differs from the definition
+(relative difference above 1e-9; 28 forms stored 0.0 in December 2026) is corrected too, and
+listed in the summary.
 
     sage -python -m smf_lmfdb.db_tables.fill_analytic_conductor PREFIX [--apply]
 
@@ -19,13 +21,20 @@ TABLES = ['smf_newforms', 'smf_newspaces']
 
 
 def plan(t):
-    out = []
-    for r in db[t].search({'analytic_conductor': None}, ['label', 'family', 'level', 'weight']):
+    """([(label, family, value)] to write, [(label, stored, value)] of the corrected ones)"""
+    out, wrong = [], []
+    for r in db[t].search({}, ['label', 'family', 'level', 'weight', 'analytic_conductor']):
         k, j = r['weight']
         ac = analytic_conductor(r['family'], r['level'], k, j)
-        if ac is not None:
+        old = r.get('analytic_conductor')
+        if ac is None:
+            continue
+        if old is None:
             out.append((r['label'], r['family'], ac))
-    return out
+        elif abs(old - ac) > 1e-9 * ac:
+            out.append((r['label'], r['family'], ac))
+            wrong.append((r['label'], old, ac))
+    return out, wrong
 
 
 def main(prefix, apply):
@@ -34,11 +43,13 @@ def main(prefix, apply):
         assert host == 'grace', 'writes go to grace only, not %s' % host
     data = {}
     for t in TABLES:
-        rows = plan(t)
+        rows, wrong = plan(t)
         data[t] = rows
         null = db[t].count({'analytic_conductor': None})
-        print(t, 'NULL', null, '; to fill', len(rows), dict(Counter(f for _, f, _ in rows)),
-              '; left NULL', null - len(rows), '; e.g.', rows[:2])
+        print(t, 'NULL', null, '; to write', len(rows), dict(Counter(f for _, f, _ in rows)),
+              '; of them corrections', len(wrong), '; left NULL', null - (len(rows) - len(wrong)), '; e.g.', rows[:2])
+        for w in wrong:
+            print('  correct', w)
         with open('%s_%s.txt' % (prefix, t), 'w') as f:
             f.write('label|analytic_conductor\ntext|double precision\n\n')
             for l, _, ac in rows:
