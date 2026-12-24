@@ -15,6 +15,7 @@ Two steps:
 
   3. on lava, the driver and `lfunc_rows rows` for every input, at 40 bits (the sweep's bound):
          bash sweep_lfun_rows.sh inputs rows        # rows/<name>/rows/rows.json, rows/summary.txt
+     The labels' last part numbers the L-functions of a level and weight by first zero (lfun_index.py).
   4. load_lfunctions.py (dry run, --apply, --readback) on the rows/<name>/rows directories.
 Steps 1-3 reproduce the loaded rows of 2.K.19.3.2.a.a and 2.K.31.4.0.a.a byte for byte.
 
@@ -26,8 +27,10 @@ Sources of the local factor at p <= nmax (w = 2k + j - 3, a = (w - 3) / 2):
   * good p < 100: the stored lambda_p and, when stored, T(p^2), with the x^2 coefficient
     lambda_p^2 - T(p^2) - p^(w-1); otherwise T(p,2) from s<p>.txt; otherwise unknown;
   * good p > 97: T(p) from <dir>/p<p>.txt, T(p,2) from s<p>.txt if there is one.
-The sweep form is the unique one of degree 1 and type G in p0.txt whose lambda_p at the good
-p < 100 are the stored ones; it is the same (cond, pos) in every run of the level (same binary,
+The sweep form is the unique one of degree 1 and type G or Y in p0.txt whose lambda_p at the
+good p < 100 are the stored ones (omf5 v1.8 prints type Y for some forms of general type, e.g.
+2.K.440.3.0.a.c and 2.K.456.3.0.a.f, whose eigenvalues are not a_p(g) + p a_p(f) for any pair of
+rational newforms f, g of weights 2 and 4 and level dividing N; the type is the db's); it is the same (cond, pos) in every run of the level (same binary,
 same genus; the field_poly is checked).
 
 Checks, any failure skips the form: stored T(p^2) = the s<p>.txt value wherever both exist;
@@ -129,7 +132,7 @@ def build(t, roots, nmax_exe, stats):
     good100 = [p for p in PRIMES100 if N % p]
     # the sweep form
     run0 = read_run(os.path.join(d, 'p0.txt'))
-    hits = [key for key, f in run0.items() if degree(f['field_poly']) == 1 and f['aut_rep_type'] == 'G'
+    hits = [key for key, f in run0.items() if degree(f['field_poly']) == 1 and f['aut_rep_type'] in ('G', 'Y')
             and [int(x) for x in f['lambda_p'][:len(good100)]] == [lp[p] for p in good100]]
     if len(hits) != 1:
         raise Skip('%d matches in p0.txt' % len(hits))
