@@ -234,7 +234,9 @@ def work(args):
             if N % (p * p) == 0:
                 out.append(dict(label=f['label'], p=p, status='skipped: p^2 | N'))
                 continue
-            lp = (h.get('lambda_p') or [None] * 25)[PRIMES.index(p)]
+            lps = h.get('lambda_p') or []
+            i = PRIMES.index(p)
+            lp = lps[i] if i < len(lps) else None
             if lp is None or any(x is None for x in lp):
                 out.append(dict(label=f['label'], p=p, status='skipped: lambda_p unknown'))
                 continue
