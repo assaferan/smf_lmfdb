@@ -367,7 +367,8 @@ def refresh_tables(datafile, twists, nf, apply=False, backup=None):
     for k in gone:
         T.delete(dict(zip(TW_KEY, k)), restat=False)
     if add:
-        T.insert_many([new[k] for k in add], restat=False)
+        # copies: insert_many stamps the new ids onto the dictionaries it is given
+        T.insert_many([dict(new[k]) for k in add], restat=False)
     T.stats.refresh_stats()
     if changed:
         fname = datafile + '_newforms.txt'
