@@ -35,6 +35,9 @@ could be a twist is stored:
 From the lmfdb root:
     sage -python -m smf_lmfdb.db_tables.add_twists [--datafile F]            # dry run
     sage -python -m smf_lmfdb.db_tables.add_twists --apply --backup B.json   # write
+    sage -python -m smf_lmfdb.db_tables.add_twists --refresh [--apply --backup B.json]
+        # once smf_twists_nf exists: recompute everything, write only the differences
+        # (forms loaded after the first --apply, and the classes and columns they change)
 """
 import argparse
 import json
@@ -316,7 +319,69 @@ def build(rows, confirmed, unconfirmed, cls, chars):
     return out, nf
 
 
-def main(datafile='smf_twists', apply=False, backup=None):
+TW_KEY = ('source_label', 'target_label', 'twisting_char_label')
+
+
+def refresh_tables(datafile, twists, nf, apply=False, backup=None):
+    """Bring smf_twists_nf and the twist columns of smf_newforms up to date with the computed
+    twists and nf, writing only the rows that differ: the smf_twists_nf rows that changed or are
+    gone are deleted and the new values inserted; the smf_newforms rows whose twist columns differ
+    are updated.  The backup holds the old values of every row touched."""
+    T, table = db[TABLE], db.smf_newforms
+    cols, tcols = list(NEW_NF_COLS), list(TWIST_COLS)
+    assert all(c in table.search_cols for c in cols), "run --apply first"
+
+    def key(r):
+        return tuple(r[c] for c in TW_KEY)
+    old, new = {}, {}
+    for r in T.search({}, tcols):
+        assert key(r) not in old, ("duplicate smf_twists_nf row", key(r))
+        old[key(r)] = r
+    for r in twists:
+        assert key(r) not in new, ("duplicate computed twist", key(r))
+        new[key(r)] = {c: r.get(c) for c in tcols}
+    gone = sorted(k for k in old if old[k] != new.get(k))
+    add = sorted(k for k in new if new[k] != old.get(k))
+    cur = {r['label']: r for r in table.search({}, ['id', 'label'] + cols)}
+    assert set(cur) == set(nf), "smf_newforms changed during the run"
+    changed = [nf[lab] for lab in sorted(nf) if any(cur[lab].get(c) != nf[lab][c] for c in cols)]
+    print("refresh: smf_twists_nf %d rows now, %d computed: delete %d, insert %d (%d new keys, %d changed)"
+          % (len(old), len(new), len(gone), len(add), sum(1 for k in add if k not in old), sum(1 for k in add if k in old)))
+    print("refresh: smf_newforms rows whose twist columns change: %d: %s"
+          % (len(changed), [r['label'] for r in changed][:40]))
+    with open(datafile + '_refresh.json', 'w') as F:
+        json.dump({'delete': [old[k] for k in gone], 'insert': [new[k] for k in add],
+                   'newforms_old': [cur[r['label']] for r in changed], 'newforms_new': changed}, F, default=str)
+    print("wrote %s_refresh.json" % datafile)
+    if not apply:
+        print("dry run; pass --apply --backup FILE to write")
+        return
+    if not backup:
+        raise ValueError("--apply needs --backup")
+    if os.path.exists(backup):
+        raise ValueError("%s exists; not overwriting a backup" % backup)
+    with open(backup, 'w') as F:
+        json.dump({'smf_twists_nf_deleted': [old[k] for k in gone], 'smf_twists_nf_inserted_keys': add,
+                   'smf_newforms_old': [cur[r['label']] for r in changed]}, F, default=str)
+    print("backed up to %s" % backup)
+    for k in gone:
+        T.delete(dict(zip(TW_KEY, k)), restat=False)
+    if add:
+        T.insert_many([new[k] for k in add], restat=False)
+    T.stats.refresh_stats()
+    if changed:
+        fname = datafile + '_newforms.txt'
+        write_update_file(fname, table, 'id', changed, cols)
+        table.update_from_file(fname, label_col='id')
+    got_t = {key(r): r for r in T.search({}, tcols)}
+    got = {r['label']: r for r in table.search({}, ['label'] + cols)}
+    bad = [lab for lab in nf if any(got[lab].get(c) != nf[lab][c] for c in cols)]
+    print("read back: smf_newforms %d mismatching rows; smf_twists_nf %d rows (expected %d), equal: %s"
+          % (len(bad), len(got_t), len(new), got_t == new))
+    assert not bad and got_t == new, bad[:10]
+
+
+def main(datafile='smf_twists', apply=False, backup=None, refresh=False):
     rows = list(db.smf_newforms.search({}, NF_COLS))
     assert all(r['char_order'] == 1 for r in rows), "a form of nontrivial character"
     hnf = {h['label']: h for h in db.smf_hecke_nf.search({'lambda_p': {'$exists': True}}, HNF_COLS)}
@@ -358,6 +423,8 @@ def main(datafile='smf_twists', apply=False, backup=None):
         json.dump({'twists': twists, 'newforms': list(nf.values()), 'unconfirmed': unconfirmed,
                    'rejected': rejected}, F)
     print("wrote %s.json" % datafile)
+    if refresh:
+        return refresh_tables(datafile, twists, nf, apply=apply, backup=backup)
     if not apply:
         print("dry run; pass --apply --backup FILE to write")
         return
@@ -401,5 +468,6 @@ if __name__ == "__main__":
     parser.add_argument("--datafile", default="smf_twists")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--backup", help="JSON file for the current values (must not exist)")
+    parser.add_argument("--refresh", action="store_true", help="smf_twists_nf exists: write only the differences")
     args = parser.parse_args()
-    main(datafile=args.datafile, apply=args.apply, backup=args.backup)
+    main(datafile=args.datafile, apply=args.apply, backup=args.backup, refresh=args.refresh)
