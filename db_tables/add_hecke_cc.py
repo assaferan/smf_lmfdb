@@ -1,5 +1,5 @@
 """
-Make the table smf_hecke_cc: the complex embeddings of the Siegel newforms (degree 2), as
+Make the table smf_hecke_cc: the complex embeddings of the Siegel newforms (of every degree), as
 mf_hecke_cc for the classical newforms, for the Hecke fields of every degree.
 
 One row per newform orbit f and embedding iota of its Hecke field, labelled f.1.i (the 1 is
@@ -43,6 +43,12 @@ Sources of the eigenvalues:
 
 Normalization: w = 2k + j - 3, lambda_p_normalized = iota(lambda_p) / p^(w/2) (|.| <= 4 for
 the forms of type G, by Ramanujan) and lambda_p_square_normalized = iota(lambda_{p^2}) / p^w.
+For a form of degree n > 2 (scalar weight k, stored as [k, 0]; only from smf_hecke_nf) w is the
+motivic weight nk - n(n+1)/2 of its spin L-function, so that lambda_p / p^(w/2) is
+alpha_0 (1 + alpha_1) ... (1 + alpha_n) for the unitary Satake parameters, as on the site and in
+add_higher_degree.hecke_cc_rows (degree 2: 2k - 3, the case j = 0 of 2k + j - 3), and
+lambda_p_square_normalized is NULL, as there.  The omf5 and CovariantsBinarySextics sources are
+of degree 2 only.
 
 Usage (from the lmfdb root):
     sage -python -m smf_lmfdb.db_tables.add_hecke_cc extract OUT.jsonl RUNDIR [RUNDIR ...]
@@ -143,14 +149,14 @@ def generate_column_desc():
         'embedding_m': 'index of the embedding among all the embeddings of the orbit (equal to embedding_index, the character being trivial)',
         'embedding_root_real': 'real part of the image of the root of field_poly (of smf_newforms) under the embedding, rounded to a double: the exact root (from smf_hecke_nf), the certified root of omf5 (exact false) or the certified root of field_poly (level-1 forms of degree > 20, from the CovariantsBinarySextics data), not covered by error_bound; NULL if the root is not known',
         'embedding_root_imag': 'imaginary part of the image of the root of field_poly under the embedding, rounded to a double; NULL if the root is not known',
-        'lambda_p_normalized': 'list of pairs [re, im] of iota(lambda_p)/p^(w/2), w = 2k + j - 3, for the primes p < 100 in order; [NULL, NULL] where p divides the level or lambda_p is not known',
-        'lambda_p_square_normalized': 'list of pairs [re, im] of iota(lambda_{p^2})/p^w, the eigenvalue of T(p^2), for the primes p with p^2 < 100 in order; [NULL, NULL] where p divides the level or it is not known',
+        'lambda_p_normalized': 'list of pairs [re, im] of iota(lambda_p)/p^(w/2), w = 2k + j - 3 (degree 2) or nk - n(n+1)/2 (degree n > 2, weight k), for the primes p < 100 in order; [NULL, NULL] where p divides the level or lambda_p is not known',
+        'lambda_p_square_normalized': 'list of pairs [re, im] of iota(lambda_{p^2})/p^w, the eigenvalue of T(p^2), for the primes p with p^2 < 100 in order; [NULL, NULL] where p divides the level or it is not known; NULL in degree n > 2',
         'exact': 'true if the values are embeddings of exact algebraic eigenvalues (from smf_hecke_nf, computed at 100 bits, or for level-1 forms of degree > 20 from the CovariantsBinarySextics data, by certified root isolation), false if they are midpoints of the certified balls of omf5 (Hecke fields of degree > 20)',
         'error_bound': 'an upper bound for the absolute error of every value of lambda_p_normalized and lambda_p_square_normalized of the orbit (the same on all its rows): the radius of the certified balls (of omf5 for exact false; for the level-1 forms of degree > 20, of the certified evaluation of the exact CovariantsBinarySextics eigenvalues) plus the rounding of their midpoints to the stored doubles; it does not cover embedding_root_real/imag; NULL for the rows from smf_hecke_nf (degree <= 20)',
     }
 
 
-TABLE_DESC = 'Complex embeddings of the Siegel newforms of degree 2: normalized Hecke eigenvalues lambda_p and lambda_{p^2}, p < 100'
+TABLE_DESC = 'Complex embeddings of the Siegel newforms: normalized Hecke eigenvalues lambda_p and lambda_{p^2}, p < 100'
 
 
 # ------------------------------------------------------------------ omf5 run files (no Sage, no db)
@@ -297,18 +303,35 @@ def pair(z):
     return [float(z.real()), float(z.imag())]
 
 
+def siegel_degree(f):
+    """The degree n of the newform f (on Sp(2n)): its column degree, else the first part of its label."""
+    return int(f.get('degree') or f['label'].split('.')[0])
+
+
+def motivic_weight(f):
+    """The motivic weight w of the spin L-function of f, lambda_p / p^(w/2) the unitary normalization:
+    2k + j - 3 in degree 2, nk - n(n+1)/2 in degree n > 2 (scalar weight k, stored as [k, 0]), as
+    WebNewform.motivic_weight and higher_degree_spin.degree_w."""
+    n = siegel_degree(f)
+    k, j = f['weight']
+    if n == 2:
+        return 2 * k + j - 3
+    assert j == 0, (f['label'], f['weight'])
+    return n * k - n * (n + 1) // 2
+
+
 def exact_rows(f, h):
     embs = exact_embeddings(h, f['label'])
     if not embs:
         return None
-    k, j = f['weight']
-    w = 2 * k + j - 3
+    w = motivic_weight(f)
     rows = []
     for i, (lab, root, vals, vals2) in enumerate(embs):
         CC = root.parent()
         lp = [pair(vals[p] / CC(p) ** (QQ(w) / 2)) if p in vals and f['level'] % p else [None, None] for p in PRIMES]
         lp2 = [pair(vals2[p] / CC(p) ** w) if p in vals2 and f['level'] % p else [None, None] for p in SQ_PRIMES]
-        rows.append(base_row(f, i + 1, lab, pair(root), lp, lp2 if vals2 else None, True, None))
+        # no lambda_{p^2} in degree n > 2 (add_higher_degree.hecke_cc_rows)
+        rows.append(base_row(f, i + 1, lab, pair(root), lp, lp2 if vals2 and siegel_degree(f) == 2 else None, True, None))
     return rows
 
 
@@ -435,7 +458,7 @@ def double_error(x, d=None):
 
 
 # ------------------------------------------------------------------ main
-NF_COLS = ['label', 'hecke_orbit_code', 'family', 'level', 'weight', 'dim', 'char_orbit_index', 'hecke_orbit',
+NF_COLS = ['label', 'degree', 'hecke_orbit_code', 'family', 'level', 'weight', 'dim', 'char_orbit_index', 'hecke_orbit',
            'aut_rep_type', 'field_poly', 'trace_lambda_p', 'trace_lambda_p_square']
 HNF_COLS = ['hecke_orbit_code', 'field_poly', 'hecke_ring_numerators', 'hecke_ring_denominators', 'lambda_p', 'lambda_p_square']
 
@@ -477,13 +500,13 @@ def ball_part(orbits, forms, by_code):
     K of forms are also searched for old forms, to explain the orbits that match nothing), and make
     the rows of the matched newforms.  Returns a dict: rows, stats (Counter of the loaded newforms by
     (family, weight)), matched, unmatched, problems, notes, dups, maxerr."""
-    big = defaultdict(list)          # (N, k, j, dim) -> newforms of family K
+    big = defaultdict(list)          # (N, k, j, dim) -> newforms of family K (omf5: degree 2)
     for f in forms:
-        if f['family'] == 'K' and f['dim'] > MAX_RING_DEGREE:
+        if f['family'] == 'K' and f['dim'] > MAX_RING_DEGREE and siegel_degree(f) == 2:
             big[(f['level'], tuple(f['weight']), f['dim'])].append(f)
     newk = defaultdict(list)
     for f in forms:
-        if f['family'] == 'K':
+        if f['family'] == 'K' and siegel_degree(f) == 2:
             newk[(tuple(f['weight']), f['dim'])].append(f)
     matched = defaultdict(list)      # hecke_orbit_code -> orbits
     unmatched = []
@@ -614,7 +637,7 @@ def level1_part(datadir, forms):
     rows, stats, problems, matched, maxerr = [], Counter(), [], {}, 0.0
     by_wt = defaultdict(list)
     for f in forms:
-        if f['level'] == 1 and f['dim'] > MAX_RING_DEGREE:
+        if f['level'] == 1 and f['dim'] > MAX_RING_DEGREE and siegel_degree(f) == 2:    # SMF(k, j): degree 2
             by_wt[tuple(f['weight'])].append(f)
     for (k, j), fs in sorted(by_wt.items()):
         try:
@@ -701,8 +724,7 @@ def sample_check(small, hnf, rows, sample):
     byl = {r['label']: r for r in rows}
     bad = []
     for f in pick:
-        k, j = f['weight']
-        w = 2 * k + j - 3
+        w = motivic_weight(f)
         site = site_embeddings(hnf[f['hecke_orbit_code']], f['label'])
         for lab, root, vals in site:
             r = byl[lab]
