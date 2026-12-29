@@ -1,5 +1,5 @@
 """
-Make the table smf_hecke_cc: the complex embeddings of the Siegel newforms (degree 2), as
+Make the table smf_hecke_cc: the complex embeddings of the Siegel newforms (of every degree), as
 mf_hecke_cc for the classical newforms, for the Hecke fields of every degree.
 
 One row per newform orbit f and embedding iota of its Hecke field, labelled f.1.i (the 1 is
