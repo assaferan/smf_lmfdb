@@ -1,6 +1,6 @@
 """
-Add the paramodular newforms of a weight (k, j) other than (3, 0) from omf5_data
-(hecke_evs_4_0, hecke_evs_3_2): the forms of type G of omf5_data and, for j = 0, the
+Add the paramodular newforms of a weight (k, j) from omf5_data (hecke_evs_4_0, hecke_evs_3_2;
+for (3, 0), which smf_newforms_populate loaded, only at levels given explicitly): the forms of type G of omf5_data and, for j = 0, the
 Saito-Kurokawa lifts, as smf_newforms_populate and smf_hecke_nf_populate make them for
 (3, 0), into the spaces 2.K.N.k.j.a.
 
@@ -49,6 +49,13 @@ a powerful M > 1, where omf5_data has only empty placeholder files.  A level wit
 value is unknown is skipped with the reason, as one where omf5_data's Saito-Kurokawa forms
 (type P) do not have the dimension new_cusp_P_dim.
 
+Powerful levels N > 1 (omf5_data has only a '[]' placeholder file: no lattice there).  The row is
+created only when --powerful-g-dims gives the new G dimension 0 at N itself: the space holds the
+Saito-Kurokawa lifts (j = 0) and nothing else, its forms come from the classical newforms alone,
+and omf5_data's P dimension is not compared (the placeholder has none).  The space's trace lists
+have the lengths of --trace-lengths (default 25,4: p < 100 and p^2 for p <= 7, as the stored
+rows of (3, 0)), since the placeholder gives none.  Any other powerful level is skipped.
+
 The values at the primes dividing the level are not in omf5_data: they stay NULL, for
 add_bad_primes.py --weight K,J --types P,G.
 
@@ -60,7 +67,7 @@ Usage (from the lmfdb root, with write access to the db):
     sage -python -m smf_lmfdb.db_tables.add_paramodular_weights --weight K,J [--old-labels] [--complete] [--datafile PREFIX] [N ...]   # dry run
     sage -python -m smf_lmfdb.db_tables.add_paramodular_weights --weight K,J [--old-labels] [--complete] [--datafile PREFIX] [N ...] --apply
     ... --create-spaces --powerful-g-dims smf_lmfdb/db_tables/paramodular_powerful_G_dims.json [N ...]
-Without levels, every level of the weight's folder of omf5_data.
+Without levels, every level of the weight's folder of omf5_data (not for (3, 0)).
 
 After --apply, run fill_trace_tables.py, which adds the new forms to smf_hecke_traces and
 smf_hecke_newspace_traces (the trace search pages).
@@ -345,7 +352,19 @@ def count_old_G(k, j, N, powerful_g):
                for M in divisors(N) if M != N)
 
 
-def build_space_row(k, j, N, powerful_g):
+def powerful_lifts_only(k, j, N, powerful_g):
+    """At a powerful level N > 1: return if --powerful-g-dims gives the new G dimension 0 at N
+    (a space of lifts only) and omf5_data has no G form there; raise SkipLevel otherwise."""
+    d = powerful_g.get((k, j), {}).get(N)
+    if d is None:
+        raise SkipLevel('a powerful level whose new G dimension is not in --powerful-g-dims for (%d,%d)' % (k, j))
+    if d:
+        raise SkipLevel('a powerful level with new G dimension %d (omf5_data has no G forms there)' % d)
+    if any(f['aut_rep_type'] == 'G' for f in parse_omf5(k, j, N)):
+        raise SkipLevel('omf5_data has G forms at the powerful level, --powerful-g-dims gives 0')
+
+
+def build_space_row(k, j, N, powerful_g, num_ps=None):
     """The smf_newspaces row 2.K.N.k.j.a (without id) as the stored rows of (3, 0) are made:
     smf_newspaces_populate.create_entries (smf_dims_paramodular; the traces of each type from
     omf5_data and the Saito-Kurokawa lifts; num_forms; ALdims_G, ALdims_P, ALdims; at a
@@ -354,9 +373,10 @@ def build_space_row(k, j, N, powerful_g):
     level_is_prime_square (add_search_columns) and dims_proved False at a square-divisible level
     (mark_square_levels_conjectural).  traces (the trace form) stays NULL: add_search_columns takes
     it from smf_hecke_newspace_traces (fill_trace_tables), after add_bad_primes.  At a squarefree
-    level the dimensions are the formula's, checked against omf5_data.  Raises SkipLevel."""
+    level the dimensions are the formula's, checked against omf5_data.  num_ps: the lengths of the
+    trace lists where omf5_data has no form (Hecke_Eigenvalues_Traces_paramodular).  Raises SkipLevel."""
     entry = smf_dims_paramodular(k, j, N)
-    traces, dim_G_new, al_dims_G = Hecke_Eigenvalues_Traces_paramodular(k, j, N)
+    traces, dim_G_new, al_dims_G = Hecke_Eigenvalues_Traces_paramodular(k, j, N, num_ps)
     entry.update(traces)
     entry['num_forms'], _ = num_forms_paramodular(k, j, N)
     entry['ALdims_G'] = [int(x) for x in al_dims_G]
@@ -399,24 +419,30 @@ def omf5_type_dims(k, j, N):
     return out
 
 
-def plan_level(k, j, N, old_labels=False, complete=False, label_map=None, create_spaces=False, powerful_g=None):
+def plan_level(k, j, N, old_labels=False, complete=False, label_map=None, create_spaces=False, powerful_g=None,
+               trace_lengths=None):
     label = '2.K.%d.%d.%d.a' % (N, k, j)
     sp = db.smf_newspaces.lucky({'label': label}, ['id'] + list(db.smf_newspaces.search_cols))
     new_space = None
+    num_ps = None
     if sp is None:
         if not create_spaces:
             return None, 'no space'
-        if N == 1 or is_powerful(N):
-            return None, 'no space, not created: %s' % ('level 1 (add_level1_scalar.py)' if N == 1 else 'a powerful level')
+        if N == 1:
+            return None, 'no space, not created: level 1 (add_level1_scalar.py)'
+        powerful = is_powerful(N)
         try:
-            new_space = build_space_row(k, j, N, powerful_g or {})
+            if powerful:
+                powerful_lifts_only(k, j, N, powerful_g or {})
+                num_ps = trace_lengths
+            new_space = build_space_row(k, j, N, powerful_g or {}, num_ps)
         except SkipLevel as e:
             return None, 'no space, not created: %s' % e
         sp = dict(new_space, id=None)
         # omf5_data's own Saito-Kurokawa forms against the formula (the P forms loaded are made from
-        # the classical forms, as the formula)
+        # the classical forms, as the formula); a powerful level's placeholder file has none
         o = omf5_type_dims(k, j, N)
-        if o.get('P', 0) != (sp.get('new_cusp_P_dim') or 0):
+        if not powerful and o.get('P', 0) != (sp.get('new_cusp_P_dim') or 0):
             return None, ('no space, not created: omf5_data has Saito-Kurokawa dimension %d, new_cusp_P_dim %s'
                           % (o.get('P', 0), sp.get('new_cusp_P_dim')))
     rows, hrows = level_rows(k, j, N)
@@ -430,7 +456,7 @@ def plan_level(k, j, N, old_labels=False, complete=False, label_map=None, create
     if dims['G'] + dims['P'] != sp.get('new_cusp_dim'):
         return None, 'dimension %d, new_cusp_dim %s' % (dims['G'] + dims['P'], sp.get('new_cusp_dim'))
     # the space columns, as smf_newspaces_populate
-    traces, dim_G_new, al_dims_G = Hecke_Eigenvalues_Traces_paramodular(k, j, N)
+    traces, dim_G_new, al_dims_G = Hecke_Eigenvalues_Traces_paramodular(k, j, N, num_ps)
     assert dim_G_new == dims['G']
     al_dims_P = [0] * len(al_dims_G)
     for d in divisors(N):
@@ -501,19 +527,25 @@ def main():
                     help='at a non-powerful level N > 1 without a space row, build the row and insert it (at a squarefree level the dimensions are the formula\'s, checked against omf5_data)')
     ap.add_argument('--powerful-g-dims', metavar='FILE',
                     help='json {"k,j": {"M": new G dimension}} at the powerful levels M > 1 (for --create-spaces)')
+    ap.add_argument('--trace-lengths', default='25,4', metavar='NP,NP2',
+                    help='lengths of the trace lists of a space created at a powerful level (default 25,4)')
     ap.add_argument('--apply', action='store_true')
     ap.add_argument('levels', nargs='*', type=int)
     a = ap.parse_args()
     k, j = map(int, a.weight.split(','))
-    assert (k, j) != (3, 0) and weight_folder(k, j), "no omf5_data folder for the weight %s" % a.weight
+    assert weight_folder(k, j) or ((k, j) == (3, 0) and a.levels), \
+        "no omf5_data folder for the weight %s (for 3,0 give the levels)" % a.weight
     powerful_g = load_powerful_g_dims(a.powerful_g_dims)
+    np_, np2 = map(int, a.trace_lengths.split(','))
+    trace_lengths = {'lambda_p': np_, 'lambda_p_square': np2}
     if a.create_spaces:
         print("new G dimensions at the powerful levels for (%d,%d): %s"
               % (k, j, sorted(powerful_g.get((k, j), {}).items()) or 'none given'))
     levels = a.levels or levels_of(k, j)
     plans, skipped, label_map = [], {}, {}
     for N in levels:
-        plan, why = plan_level(k, j, N, a.old_labels, a.complete, label_map, a.create_spaces, powerful_g)
+        plan, why = plan_level(k, j, N, a.old_labels, a.complete, label_map, a.create_spaces, powerful_g,
+                               trace_lengths)
         if plan is None:
             skipped[N] = why
             if why != 'no space':

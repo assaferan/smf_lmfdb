@@ -74,13 +74,17 @@ def al_str_to_eigenvals(al_str, N):
                          % (al_str, ps, N))
     return [[int(p), -1 if s == '-' else 1] for p, s in zip(ps, al_str)]
 
-def Hecke_Eigenvalues_Traces_paramodular(k,j,N):
+def Hecke_Eigenvalues_Traces_paramodular(k,j,N,num_ps=None):
     """
-    Return traces of the Hecke eigenvalues on each of the spaces of paramodular forms              
+    Return traces of the Hecke eigenvalues on each of the spaces of paramodular forms
+
+    The lists have the lengths of omf5_data's lists at the level; num_ps ({'lambda_p': n,
+    'lambda_p_square': m}) gives them where omf5_data has no form (a placeholder file).
     """
     forms = parse_omf5(k,j,N)
     hecke_types = ['lambda_' + suff for suff in ['p', 'p_square']]
-    num_ps = { ht : max([0] + [len(f['trace_'+ht]) for f in forms]) for ht in hecke_types}
+    if num_ps is None or forms:
+        num_ps = { ht : max([0] + [len(f['trace_'+ht]) for f in forms]) for ht in hecke_types}
     aut_types = {'F' : 'eis_F', 'Q' : 'eis_Q', 'P' : 'cusp_P', 'Y' : 'cusp_Y', 'G' : 'cusp_G'}
     traces = { aut_types[aut] + '_' + ht : [0 for t in range(num_ps[ht])]
                for aut in aut_types for ht in hecke_types}
