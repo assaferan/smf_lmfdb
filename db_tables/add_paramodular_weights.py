@@ -342,7 +342,13 @@ def new_G_dim(k, j, M, powerful_g):
     try:
         return omf5_G_dim(k, j, M)
     except FileNotFoundError:
-        raise SkipLevel('no omf5_data file for the divisor %d' % M)
+        # omf5_data writes no file at some small levels (2, 3) of the higher weights: use the stored
+        # new_cusp_G_dim of 2.K.M.k.j.a when the space is stored (pw64 staging patch)
+        r = db.smf_newspaces.lucky({'label': '2.K.%d.%d.%d.a' % (M, k, j)}, ['new_cusp_G_dim'])
+        if r is None or r.get('new_cusp_G_dim') is None:
+            raise SkipLevel('no omf5_data file for the divisor %d' % M)
+        print('    divisor %d: no omf5_data file, stored new_cusp_G_dim %d of 2.K.%d.%d.%d.a used' % (M, r['new_cusp_G_dim'], M, k, j))
+        return int(r['new_cusp_G_dim'])
 
 
 def count_old_G(k, j, N, powerful_g):
@@ -353,15 +359,18 @@ def count_old_G(k, j, N, powerful_g):
 
 
 def powerful_lifts_only(k, j, N, powerful_g):
-    """At a powerful level N > 1: return if --powerful-g-dims gives the new G dimension 0 at N
-    (a space of lifts only) and omf5_data has no G form there; raise SkipLevel otherwise."""
+    """At a powerful level N > 1: return True if --powerful-g-dims gives the new G dimension 0 at N
+    (a space of lifts only) and omf5_data has no G form there; False if it gives d > 0 and omf5_data
+    has new G forms of total dimension d at N (the forms of the cyclic sublattice genera, written
+    into omf5_data's file at N in place of the placeholder); raise SkipLevel otherwise."""
     d = powerful_g.get((k, j), {}).get(N)
     if d is None:
         raise SkipLevel('a powerful level whose new G dimension is not in --powerful-g-dims for (%d,%d)' % (k, j))
-    if d:
-        raise SkipLevel('a powerful level with new G dimension %d (omf5_data has no G forms there)' % d)
-    if any(f['aut_rep_type'] == 'G' for f in parse_omf5(k, j, N)):
-        raise SkipLevel('omf5_data has G forms at the powerful level, --powerful-g-dims gives 0')
+    have = sum(f['dim'] for f in parse_omf5(k, j, N) if f['aut_rep_type'] == 'G')
+    if have != d:
+        raise SkipLevel('omf5_data has G forms of dimension %d at the powerful level, --powerful-g-dims gives %d'
+                        % (have, d))
+    return d == 0
 
 
 def build_space_row(k, j, N, powerful_g, num_ps=None):
@@ -433,8 +442,8 @@ def plan_level(k, j, N, old_labels=False, complete=False, label_map=None, create
         powerful = is_powerful(N)
         try:
             if powerful:
-                powerful_lifts_only(k, j, N, powerful_g or {})
-                num_ps = trace_lengths
+                if powerful_lifts_only(k, j, N, powerful_g or {}):
+                    num_ps = trace_lengths
             new_space = build_space_row(k, j, N, powerful_g or {}, num_ps)
         except SkipLevel as e:
             return None, 'no space, not created: %s' % e
