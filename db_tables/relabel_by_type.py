@@ -7,8 +7,10 @@ the traces of the Dirichlet coefficients.  Every hecke_orbit_code changes (the t
     sage -python -m smf_lmfdb.db_tables.relabel_by_type PREFIX            # dry run
     sage -python -m smf_lmfdb.db_tables.relabel_by_type PREFIX --test     # apply to temporary copies, roll back
     sage -python -m smf_lmfdb.db_tables.relabel_by_type PREFIX --apply    # apply to the database
+    sage -python -m smf_lmfdb.db_tables.relabel_by_type PREFIX --revert   # undo --apply from its files
 
-Dry run (nothing is written): PREFIX_map.json, {old label: [new label, hecke_orbit, old code,
+Dry run (a read-only session: the server refuses any write, even of a temporary table; only
+the local files are written): PREFIX_map.json, {old label: [new label, hecke_orbit, old code,
 new code]}, and PREFIX_summary.json with the checks and the number of rows each table would
 change:
 
@@ -19,13 +21,20 @@ change:
   smf_hecke_cc        label (the orbit's label, then .n.i), hecke_orbit, hecke_orbit_code; only if the
                       table exists, so that it can be created before the relabel
   lfunc_instances.url, lfunc_lfunctions.origin, lfunc_search.instance_urls
-                      the newform URL ModularForm/GSp/Q/2/F/N/k.j/c/x -> .../N/k.j/T/c/x
+                      the newform URL ModularForm/GSp/Q/g/F/N/k.j/c/x -> .../N/k.j/T/c/x (every degree g)
+  smf_newforms.minimal_twist, smf_twists_nf.source_label (and source_hecke_orbit),
+  smf_twists_nf.target_label (and target_hecke_orbit), smf_twists_nf.twist_class_label,
+  hmf_newforms_test.siegel_lift
+                      newform labels, by the map (LABEL_COLS; a table or column that does not
+                      exist is skipped).  The representative of a twist class keeps its form: it
+                      was the least label in the old scheme, and add_twists --refresh may choose
+                      another form under the new labels.
 
-Checks: the new labels and codes are distinct; every code of smf_hecke_nf and smf_hecke_traces is
+Checks: every form has one of the types common_populate.TYPES; the new labels and codes are distinct; every code of smf_hecke_nf and smf_hecke_traces is
 that of a newform; every row of smf_hecke_cc has a newform's code and its label starts with that
 newform's label; no new code equals the code of a space (smf_newspaces) or an old code.  Rows of
 smf_qexp_coeffs whose code is no newform's (4 codes, 10114 rows, from an older encoding) are left
-as they are.
+as they are.  Every value of a label column is a newform label of the map.
 
 --apply: the dry run, then PREFIX_backup.json (the old label, hecke_orbit and code of every
 smf_newforms and smf_hecke_nf row, and the old value of every URL changed); then, in one
@@ -33,7 +42,12 @@ transaction (DelayCommit: any error rolls everything back), a mapping table (old
 code, new label, new hecke_orbit) and one UPDATE ... FROM per table, the URLs by id; then the
 read-back (verify) inside the same transaction; then refresh_stats; then the table smf_old_labels
 (old label -> new label) that the site uses to redirect the old URLs.  The map is a bijection, so
-the relabel is undone by applying it backwards from PREFIX_map.json.
+the relabel is undone by applying it backwards: --revert.
+
+--revert: from PREFIX_map.json and PREFIX_backup.json of the --apply, the inverse map (new code ->
+old code, old label, old hecke_orbit) and the old URLs, with the same statements and read-back in
+one transaction.  It leaves smf_old_labels (the old site does not read it; drop it by hand if the
+relabel is not redone).
 
 --test: the same statements and the same read-back on session-local temporary copies (full
 copies of smf_newforms, smf_hecke_nf and the L-function rows with a Siegel URL; for the three
@@ -50,7 +64,7 @@ from lmfdb import db
 from psycodict.utils import DelayCommit
 from psycopg.sql import SQL, Identifier
 
-from smf_lmfdb.db_tables.common_populate import number_by_type
+from smf_lmfdb.db_tables.common_populate import number_by_type, TYPES
 
 NF_COLS = ['label', 'space_label', 'aut_rep_type', 'dim', 'traces', 'trace_lambda_p', 'degree', 'family',
            'level', 'weight', 'char_orbit_index', 'hecke_orbit', 'hecke_orbit_code']
@@ -59,7 +73,15 @@ BIG = ['smf_hecke_traces', 'smf_qexp_coeffs', 'smf_qexp_short']
 CC = 'smf_hecke_cc'          # the complex embeddings: label g.C.N.k.j.c.x.n.i, relabelled when the table exists
 CC_SUFFIX = r'\.[0-9]+\.[0-9]+$'   # the .n.i that follows the orbit's label
 URL_COLS = [('lfunc_instances', 'url'), ('lfunc_lfunctions', 'origin'), ('lfunc_search', 'instance_urls')]
-URL_LIKE = '%ModularForm/GSp/Q/2/%'
+# columns holding newform labels: (table, label column, hecke_orbit column of that form or None)
+LABEL_COLS = [('smf_newforms', 'minimal_twist', None),
+              ('smf_twists_nf', 'source_label', 'source_hecke_orbit'),
+              ('smf_twists_nf', 'target_label', 'target_hecke_orbit'),
+              ('smf_twists_nf', 'twist_class_label', None),
+              ('hmf_newforms_test', 'siegel_lift', None)]
+# the URLs of newforms of every degree (the degree 3/4 forms of add_higher_degree too), not the
+# legacy URLs ModularForm/GSp/Q/Sp4Z/...
+URL_RE = 'ModularForm/GSp/Q/[0-9]+/'
 
 
 class Rollback(Exception):
@@ -69,6 +91,24 @@ class Rollback(Exception):
 def url_of(label):
     g, F, N, k, j = label.split('.')[:5]
     return 'ModularForm/GSp/Q/%s/%s/%s/%s.%s/%s' % (g, F, N, k, j, '/'.join(label.split('.')[5:]))
+
+
+def present_label_cols():
+    """The LABEL_COLS whose table and columns exist"""
+    out = []
+    for t, c, o in LABEL_COLS:
+        have = {r[0] for r in db._execute(SQL('SELECT column_name FROM information_schema.columns WHERE '
+                                              "table_schema = 'public' AND table_name = %s"), [t])}
+        if c in have and (o is None or o in have):
+            out.append((t, c, o))
+    return out
+
+
+def label_col_values(table, c, o):
+    """{value: rows} of the non-NULL values of the column c (with o: {(value, orbit): rows})"""
+    cols = SQL(', ').join([Identifier(c)] + ([Identifier(o)] if o else []))
+    cur = db._execute(SQL('SELECT {}, COUNT(*) FROM {} WHERE {} IS NOT NULL GROUP BY {}').format(cols, Identifier(table), Identifier(c), cols))
+    return {(tuple(r[:-1]) if o else r[0]): int(r[-1]) for r in cur}
 
 
 def distinct_codes(table):
@@ -90,10 +130,16 @@ def new_url(v, url_map):
 
 def plan():
     forms = list(db.smf_newforms.search({}, NF_COLS))
+    bad_types = Counter(f['aut_rep_type'] for f in forms if f['aut_rep_type'] not in TYPES)
+    if bad_types:
+        raise ValueError('forms whose type is none of %s: %s, e.g. %s' % (TYPES, dict(bad_types),
+                         [f['label'] for f in forms if f['aut_rep_type'] not in TYPES][:5]))
     new = number_by_type(forms)
     old_code = {f['label']: int(f['hecke_orbit_code']) for f in forms}
     m = {l: (v[0], v[1], old_code[l], v[2]) for l, v in new.items()}
-    S = {'newforms': len(forms), 'by_type': dict(Counter(f['aut_rep_type'] for f in forms))}
+    S = {'newforms': len(forms), 'by_type': dict(Counter(f['aut_rep_type'] for f in forms)),
+         'by_degree_family_type': {'%s.%s.%s' % k: n for k, n in sorted(Counter((f['degree'], f['family'], f['aut_rep_type']) for f in forms).items())},
+         'moved_by_type': dict(Counter(f['aut_rep_type'] for f in forms if new[f['label']][1] != f['hecke_orbit']))}
     labels = [v[0] for v in m.values()]
     codes = [v[3] for v in m.values()]
     space_codes = {int(c) for c in db.smf_newspaces.search({}, 'hecke_orbit_code')}
@@ -106,6 +152,7 @@ def plan():
     S['old_codes_equal_to_a_space_code'] = len(space_codes & set(old_code.values()))
     S['moved_within_type'] = sum(1 for f in forms if m[f['label']][1] != f['hecke_orbit'])
     code_map = {v[2]: v[3] for v in m.values()}
+    old_orbit = {f['label']: f['hecke_orbit'] for f in forms}
     S['tables'] = {}
     orphans = {}
     for t in CODE_TABLES:
@@ -125,10 +172,22 @@ def plan():
         S['cc'] = {'rows': len(cc),
                    'orphan_rows': sum(1 for _, c in cc if int(c) not in by_code),
                    'label_mismatches': sum(1 for l, c in cc if int(c) in by_code and not re.fullmatch(re.escape(by_code[int(c)]) + CC_SUFFIX, l))}
+    S['label_cols'] = {}
+    for t, c, o in present_label_cols():
+        vals = label_col_values(t, c, o)
+        labs = Counter()
+        for k, n in vals.items():
+            labs[k[0] if o else k] += n
+        S['label_cols']['%s.%s' % (t, c)] = {
+            'rows': sum(labs.values()), 'labels': len(labs),
+            'rows_to_change': sum(n for l, n in labs.items() if l in m),
+            'unknown_labels': sorted(l for l in labs if l not in m)[:10],
+            'unknown_rows': sum(n for l, n in labs.items() if l not in m),
+            'orbit_mismatches': (sum(n for (l, x), n in vals.items() if l in m and x != old_orbit[l]) if o else None)}
     url_map = {url_of(l): url_of(v[0]) for l, v in m.items()}
     urls = {}
     for t, c in URL_COLS:
-        rows = db._execute(SQL('SELECT id, {}::text FROM {} WHERE {}::text LIKE %s').format(Identifier(c), Identifier(t), Identifier(c)), [URL_LIKE])
+        rows = db._execute(SQL('SELECT id, {}::text FROM {} WHERE {}::text ~ %s').format(Identifier(c), Identifier(t), Identifier(c)), [URL_RE])
         urls[(t, c)] = [(int(i), v, new_url(v, url_map)) for i, v in rows]
     S['urls'] = {'%s.%s' % k: [[i, v, w] for i, v, w in rows] for k, rows in urls.items()}
     S['urls_unmatched'] = sum(1 for rows in urls.values() for _, _, w in rows if w is None)
@@ -137,22 +196,23 @@ def plan():
           and not S['new_labels_equal_to_an_old_label'] and not S['urls_unmatched']
           and S['hecke_nf_label_matches_newform'] == S['hecke_nf_rows']
           and all(S['tables'][t]['orphan_codes'] == 0 for t in ('smf_hecke_nf', 'smf_hecke_traces', 'smf_qexp_short'))
-          and (S['cc'] is None or (S['cc']['orphan_rows'] == 0 and S['cc']['label_mismatches'] == 0)))
+          and (S['cc'] is None or (S['cc']['orphan_rows'] == 0 and S['cc']['label_mismatches'] == 0))
+          and all(v['unknown_rows'] == 0 and not v['orbit_mismatches'] for v in S['label_cols'].values()))
     S['ok'] = ok
     return m, S, urls, orphans
 
 
 def make_map_table(m, name):
     db._execute(SQL('CREATE TEMP TABLE {} (old bigint PRIMARY KEY, new bigint NOT NULL, new_label text NOT NULL, '
-                    'new_orbit integer NOT NULL) ON COMMIT DROP').format(Identifier(name)))
-    rows = [(v[2], v[3], v[0], v[1]) for v in m.values()]
+                    'new_orbit integer NOT NULL, old_label text NOT NULL UNIQUE) ON COMMIT DROP').format(Identifier(name)))
+    rows = [(v[2], v[3], v[0], v[1], l) for l, v in m.items()]
     for i in range(0, len(rows), 2000):
         chunk = rows[i:i + 2000]
-        db._execute(SQL('INSERT INTO {} VALUES ' + ','.join(['(%s,%s,%s,%s)'] * len(chunk))).format(Identifier(name)),
+        db._execute(SQL('INSERT INTO {} VALUES ' + ','.join(['(%s,%s,%s,%s,%s)'] * len(chunk))).format(Identifier(name)),
                     [x for r in chunk for x in r])
 
 
-def updates(names, mp, urls):
+def updates(names, mp, urls, label_cols=()):
     """The UPDATE statements, on the tables names[t] (the real ones or temporary copies)."""
     n = {}
     cur = db._execute(SQL('UPDATE {} t SET label = m.new_label, hecke_orbit = m.new_orbit, hecke_orbit_code = m.new '
@@ -170,6 +230,13 @@ def updates(names, mp, urls):
                               'hecke_orbit_code = m.new FROM {} m WHERE t.hecke_orbit_code = m.old')
                           .format(Identifier(names[CC]), Identifier(mp)), [CC_SUFFIX])
         n[CC] = cur.rowcount
+    for t, c, o in label_cols:
+        sets = SQL('{} = m.new_label').format(Identifier(c))
+        if o:
+            sets = SQL('{}, {} = m.new_orbit').format(sets, Identifier(o))
+        cur = db._execute(SQL('UPDATE {} t SET {} FROM {} m WHERE t.{} = m.old_label')
+                          .format(Identifier(names[t]), sets, Identifier(mp), Identifier(c)))
+        n['%s.%s' % (t, c)] = cur.rowcount
     for (t, c), rows in urls.items():
         k = 0
         for i, v, w in rows:
@@ -187,7 +254,7 @@ def updates(names, mp, urls):
     return n
 
 
-def verify(names, m, urls, expect):
+def verify(names, m, urls, expect, label_cols=()):
     """Read back, in the same transaction: the rows each table should have changed carry new codes,
     no row carries an old code, labels agree with codes; raises on any difference."""
     new_codes = {v[3]: (v[0], v[1]) for v in m.values()}
@@ -216,6 +283,16 @@ def verify(names, m, urls, expect):
                 bad.append((CC, r))
         if len(rows) != expect[CC]:
             bad.append((CC, 'rows', len(rows), expect[CC]))
+    new_labels = {v[0]: v[1] for v in m.values()}
+    old_labels = set(m)
+    for t, c, o in label_cols:
+        vals = label_col_values(names[t], c, o)
+        for k, n in vals.items():
+            l = k[0] if o else k
+            if l in old_labels or l not in new_labels or (o and k[1] != new_labels[l]):
+                bad.append((t, c, k, n))
+        if sum(vals.values()) != expect['%s.%s' % (t, c)]:
+            bad.append((t, c, 'rows', sum(vals.values()), expect['%s.%s' % (t, c)]))
     for (t, c), rows in urls.items():
         for i, v, w in rows:
             got = list(db._execute(SQL('SELECT {}::text FROM {} WHERE id = %s').format(Identifier(c), Identifier(names[t])), [i]))
@@ -243,10 +320,13 @@ def copy_tables(orphans):
     if CC in db.tablenames:
         names[CC] = 'tmp_' + CC
         db._execute(SQL('CREATE TEMP TABLE {} ON COMMIT DROP AS SELECT * FROM {}').format(Identifier(names[CC]), Identifier(CC)))
+    for t in sorted({t for t, _, _ in present_label_cols()} - set(names)):
+        names[t] = 'tmp_' + t
+        db._execute(SQL('CREATE TEMP TABLE {} ON COMMIT DROP AS SELECT * FROM {}').format(Identifier(names[t]), Identifier(t)))
     for t, c in URL_COLS:
         names[t] = 'tmp_' + t
-        db._execute(SQL('CREATE TEMP TABLE {} ON COMMIT DROP AS SELECT * FROM {} WHERE {}::text LIKE %s')
-                    .format(Identifier(names[t]), Identifier(t), Identifier(c)), [URL_LIKE])
+        db._execute(SQL('CREATE TEMP TABLE {} ON COMMIT DROP AS SELECT * FROM {} WHERE {}::text ~ %s')
+                    .format(Identifier(names[t]), Identifier(t), Identifier(c)), [URL_RE])
     return names, expect
 
 
@@ -274,7 +354,21 @@ def old_label_table(m):
     print('%s: %d rows (%d new)' % (OLD_LABELS, len(got), len(rows)), flush=True)
 
 
+def read_only_session():
+    """Make every later transaction of this connection read only (the server refuses any INSERT,
+    UPDATE, DELETE, CREATE, including of temporary tables), and check that it is."""
+    db._execute(SQL('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY'))
+    ro = list(db._execute(SQL('SHOW default_transaction_read_only')))[0][0]
+    assert ro == 'on', ro
+    print('read-only session on %s (default_transaction_read_only = %s)' % (db.conn.info.host, ro), flush=True)
+
+
 def main(prefix, mode):
+    if mode == 'revert':
+        return revert(prefix)
+    if mode == 'dry':
+        # a dry run only reads: no write transaction, no temporary tables (unlike --test)
+        read_only_session()
     m, S, urls, orphans = plan()
     json.dump({l: list(v) for l, v in m.items()}, open(prefix + '_map.json', 'w'))
     json.dump(S, open(prefix + '_summary.json', 'w'), indent=1)
@@ -282,6 +376,7 @@ def main(prefix, mode):
     for k, v in S['urls'].items():
         print(k, len(v), v[:2])
     assert S['ok'], "a check failed: nothing written"
+    label_cols = present_label_cols()
     if mode == 'dry':
         print('dry run: nothing written; map in %s_map.json' % prefix)
         return
@@ -293,10 +388,11 @@ def main(prefix, mode):
                 expect['smf_hecke_nf'] = S['hecke_nf_rows']
                 if S['cc'] is not None:
                     expect[CC] = S['cc']['rows']
+                expect.update({k: v['rows'] for k, v in S['label_cols'].items()})
                 make_map_table(m, 'tmp_relabel_map')
-                n = updates(names, 'tmp_relabel_map', urls)
+                n = updates(names, 'tmp_relabel_map', urls, label_cols)
                 print('test updates:', n, flush=True)
-                verify(names, m, urls, expect)
+                verify(names, m, urls, expect, label_cols)
                 print('test read back: ok', flush=True)
                 raise Rollback()
         except Rollback:
@@ -305,28 +401,75 @@ def main(prefix, mode):
     # apply
     backup = {'smf_newforms': list(db.smf_newforms.search({}, ['id', 'label', 'hecke_orbit', 'hecke_orbit_code'])),
               'smf_hecke_nf': list(db.smf_hecke_nf.search({}, ['id', 'label', 'hecke_orbit_code'])),
-              'urls': S['urls']}
+              'urls': S['urls'], 'label_cols': {}}
     if S['cc'] is not None:
         backup[CC] = list(db._execute(SQL('SELECT id, label, hecke_orbit, hecke_orbit_code FROM {}').format(Identifier(CC))))
+    for t, c, o in label_cols:
+        cols = SQL(', ').join([Identifier('id'), Identifier(c)] + ([Identifier(o)] if o else []))
+        backup['label_cols']['%s.%s' % (t, c)] = [list(r) for r in db._execute(
+            SQL('SELECT {} FROM {} WHERE {} IS NOT NULL').format(cols, Identifier(t), Identifier(c)))]
     json.dump(backup, open(prefix + '_backup.json', 'w'), default=int)
-    names = {t: t for t in ['smf_newforms', 'smf_hecke_nf'] + BIG + [t for t, _ in URL_COLS]}
+    names = {t: t for t in ['smf_newforms', 'smf_hecke_nf'] + BIG + [t for t, _ in URL_COLS] + [t for t, _, _ in label_cols]}
     expect = {'smf_newforms': S['newforms'], 'smf_hecke_nf': S['hecke_nf_rows']}
     if S['cc'] is not None:
         names[CC] = CC
         expect[CC] = S['cc']['rows']
     expect.update({t: S['tables'][t]['rows_to_change'] for t in BIG})
+    expect.update({k: v['rows'] for k, v in S['label_cols'].items()})
     with DelayCommit(db):
         make_map_table(m, 'relabel_map')
-        n = updates(names, 'relabel_map', urls)
+        n = updates(names, 'relabel_map', urls, label_cols)
         print('updates:', n, flush=True)
-        verify(names, m, urls, expect)
+        verify(names, m, urls, expect, label_cols)
         print('read back: ok; committing', flush=True)
-    for t in (db.smf_newforms, db.smf_hecke_nf) + ((db[CC],) if S['cc'] is not None else ()):
-        t.stats.refresh_stats(total=False)
+    refresh(S['cc'] is not None, label_cols)
     old_label_table(m)
     print('relabelled; backup in %s_backup.json, map in %s_map.json' % (prefix, prefix))
 
 
+def refresh(cc, label_cols):
+    tables = ['smf_newforms', 'smf_hecke_nf'] + ([CC] if cc else []) + [t for t, _, _ in label_cols]
+    for t in sorted(set(tables)):
+        if t in db.tablenames:
+            db[t].stats.refresh_stats(total=False)
+
+
+def revert(prefix):
+    """Undo --apply: the inverse of PREFIX_map.json (new -> old code, old label, old hecke_orbit from
+    PREFIX_backup.json) and the old URLs, in one transaction with the read-back."""
+    fwd = json.load(open(prefix + '_map.json'))
+    backup = json.load(open(prefix + '_backup.json'))
+    old_orbit = {r['label']: int(r['hecke_orbit']) for r in backup['smf_newforms']}
+    assert set(old_orbit) == set(fwd), 'the backup and the map have different forms'
+    # m[current label] = (label to restore, its hecke_orbit, current code, code to restore)
+    m = {v[0]: (l, old_orbit[l], int(v[3]), int(v[2])) for l, v in fwd.items()}
+    urls = {}
+    for k, rows in backup['urls'].items():
+        t, c = k.split('.')
+        urls[(t, c)] = [(int(i), w, v) for i, v, w in rows if w is not None]
+    label_cols = present_label_cols()
+    names = {t: t for t in ['smf_newforms', 'smf_hecke_nf'] + BIG + [t for t, _ in URL_COLS] + [t for t, _, _ in label_cols]}
+    expect = {'smf_newforms': len(m), 'smf_hecke_nf': len(backup['smf_hecke_nf'])}
+    code_map = {v[2] for v in m.values()}
+    for t in BIG:
+        expect[t] = sum(n for c, n in distinct_codes(t).items() if c in code_map)
+    if CC in db.tablenames and CC in backup:
+        names[CC] = CC
+        expect[CC] = len(backup[CC])
+    for t, c, o in label_cols:
+        expect['%s.%s' % (t, c)] = sum(label_col_values(t, c, o).values())
+    print('revert: %d forms; expected rows %s' % (len(m), expect), flush=True)
+    with DelayCommit(db):
+        make_map_table(m, 'relabel_revert_map')
+        n = updates(names, 'relabel_revert_map', urls, label_cols)
+        print('revert updates:', n, flush=True)
+        verify(names, m, urls, expect, label_cols)
+        print('revert read back: ok; committing', flush=True)
+    refresh(CC in names, label_cols)
+    print('reverted; %s is left as it is' % OLD_LABELS)
+
+
 if __name__ == '__main__':
-    mode = 'apply' if '--apply' in sys.argv else 'test' if '--test' in sys.argv else 'dry'
+    mode = ('apply' if '--apply' in sys.argv else 'test' if '--test' in sys.argv
+            else 'revert' if '--revert' in sys.argv else 'dry')
     main(sys.argv[1], mode)

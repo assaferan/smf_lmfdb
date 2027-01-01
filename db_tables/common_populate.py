@@ -36,7 +36,11 @@ def make_space_label(e, label=True):
 # dimension, then lexicographically by the traces of the Dirichlet coefficients (classical
 # newforms: dimension, then the traces of a_n).  2.K.N.k.j.T.c is the newspace of type T, and
 # 2.K.N.k.j.c the whole newspace.
-TYPES = ('G', 'Y', 'P', 'Q', 'F')     # cusp forms: general, Yoshida, Saito-Kurokawa; Eisenstein: Klingen, Siegel
+# Degree 2 cusp forms: general, Yoshida, Saito-Kurokawa; Eisenstein: Klingen, Siegel; degree > 2
+# (level 1, add_higher_degree): Ikeda and Miyawaki lifts, e.g. 4.K.1.8.0.I.a.a.  Append only: the
+# place of a type is in the hecke_orbit_code (bits 4-7), and the site (web_newform.AUT_TYPES) has
+# the same order.
+TYPES = ('G', 'Y', 'P', 'Q', 'F', 'I', 'M')
 
 
 def type_index(T):
@@ -74,6 +78,7 @@ def number_by_type(forms):
     of one type have the same key."""
     groups = {}
     for f in forms:
+        assert f['aut_rep_type'] in TYPES, "%s: automorphic type %r is none of %s" % (f['label'], f['aut_rep_type'], TYPES)
         groups.setdefault((f['space_label'], f['aut_rep_type']), []).append(f)
     out = {}
     for (space, T), fs in groups.items():

@@ -1,0 +1,75 @@
+"""
+Checks of the numbering by type (common_populate.number_by_type) and of relabel_by_type.new_url on
+made-up rows; no database query.  From the lmfdb root (lmfdb must import; any config):
+
+    sage -python -m smf_lmfdb.db_tables.test_relabel_by_type
+"""
+from smf_lmfdb.db_tables.common_populate import TYPES, make_orbit_code, number_by_type
+from smf_lmfdb.db_tables.relabel_by_type import new_url, url_of
+
+
+def form(label, T, dim, traces, degree=2, level=61, weight=(3, 0)):
+    return {'label': label, 'space_label': '.'.join(label.split('.')[:-1]), 'aut_rep_type': T, 'dim': dim,
+            'traces': traces, 'trace_lambda_p': None, 'degree': degree, 'family': 'K', 'level': level,
+            'weight': list(weight), 'char_orbit_index': 1}
+
+
+def test_types_order():
+    # the place of a type is in the codes: the degree 2 types keep their places
+    assert TYPES[:5] == ('G', 'Y', 'P', 'Q', 'F') and TYPES[5:] == ('I', 'M')
+
+
+def test_number_by_type_degree2():
+    fs = [form('2.K.61.3.0.a.a', 'G', 1, [1, -7]), form('2.K.61.3.0.a.b', 'P', 1, [1, 2]),
+          form('2.K.61.3.0.a.c', 'G', 1, [1, -9]), form('2.K.61.3.0.a.d', 'G', 2, [2, 0])]
+    new = number_by_type(fs)
+    assert new['2.K.61.3.0.a.c'][:2] == ('2.K.61.3.0.G.a.a', 1)
+    assert new['2.K.61.3.0.a.a'][:2] == ('2.K.61.3.0.G.a.b', 2)
+    assert new['2.K.61.3.0.a.d'][:2] == ('2.K.61.3.0.G.a.c', 3)
+    assert new['2.K.61.3.0.a.b'][:2] == ('2.K.61.3.0.P.a.a', 1)
+    assert new['2.K.61.3.0.a.b'][2] == make_orbit_code(2, 'K', 61, 3, 0, 1, 1, 'P')
+    assert (new['2.K.61.3.0.a.b'][2] >> 4) % 16 == 3
+
+
+def test_number_by_type_higher_degree():
+    fs = [form('4.K.1.12.0.a.a', 'I', 1, [1, 5], degree=4, level=1, weight=(12, 0)),
+          form('4.K.1.12.0.a.b', 'M', 1, [1, 3], degree=4, level=1, weight=(12, 0))]
+    new = number_by_type(fs)
+    assert new['4.K.1.12.0.a.a'][:2] == ('4.K.1.12.0.I.a.a', 1)
+    assert new['4.K.1.12.0.a.b'][:2] == ('4.K.1.12.0.M.a.a', 1)
+    assert (new['4.K.1.12.0.a.b'][2] >> 4) % 16 == 7 and new['4.K.1.12.0.a.b'][2] % 16 == 4
+
+
+def test_unknown_type_refused():
+    for T in [None, 'X']:
+        try:
+            number_by_type([form('2.K.61.3.0.a.a', T, 1, [1])])
+        except AssertionError:
+            continue
+        raise AssertionError('type %r accepted' % T)
+
+
+def test_tie_refused():
+    try:
+        number_by_type([form('2.K.61.3.0.a.a', 'G', 1, [1, 2]), form('2.K.61.3.0.a.b', 'G', 1, [1, 2])])
+    except AssertionError:
+        return
+    raise AssertionError('tie accepted')
+
+
+def test_urls():
+    assert url_of('2.K.61.3.0.a.b') == 'ModularForm/GSp/Q/2/K/61/3.0/a/b'
+    assert url_of('4.K.1.12.0.I.a.a') == 'ModularForm/GSp/Q/4/K/1/12.0/I/a/a'
+    um = {url_of('2.K.61.3.0.a.a'): url_of('2.K.61.3.0.G.a.b'), url_of('2.K.61.3.0.a.aa'): url_of('2.K.61.3.0.G.a.z')}
+    # a URL is replaced whole, not as a prefix of a longer one
+    assert new_url('ModularForm/GSp/Q/2/K/61/3.0/a/aa', um) == 'ModularForm/GSp/Q/2/K/61/3.0/G/a/z'
+    assert new_url('{ModularForm/GSp/Q/2/K/61/3.0/a/a,ModularForm/GL2/Q/holomorphic/61/2/a/a}', um) == \
+        '{ModularForm/GSp/Q/2/K/61/3.0/G/a/b,ModularForm/GL2/Q/holomorphic/61/2/a/a}'
+    assert new_url('ModularForm/GSp/Q/Sp4Z/specimen/10/a/1', um) is None
+
+
+if __name__ == '__main__':
+    for name, f in sorted(globals().items()):
+        if name.startswith('test_') and callable(f):
+            f()
+            print('ok', name)
