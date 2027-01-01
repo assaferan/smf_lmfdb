@@ -10,7 +10,7 @@ import tempfile
 
 from smf_lmfdb.db_tables.add_paramodular_weights import (completion_numbering, label_scheme, level_label_map,
                                                          load_powerful_g_dims, match_stored, merge_space_lists,
-                                                         new_G_dim, relabel, SkipLevel)
+                                                         new_G_dim, powerful_lifts_only, relabel, SkipLevel)
 from smf_lmfdb.db_tables.common_populate import make_orbit_code, number_by_type, old_numbering
 
 K, J, N = 16, 0, 2
@@ -143,9 +143,38 @@ def test_powerful_g_dims():
             raise AssertionError((k, j, M))
     shipped = load_powerful_g_dims(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                 'paramodular_powerful_G_dims.json'))
-    assert set(shipped) == {(4, 0), (3, 2), (4, 2)} | {(k, 0) for k in range(5, 11)}
+    assert set(shipped) == {(3, 0), (4, 0), (3, 2), (4, 2)} | {(k, 0) for k in range(5, 11)}
+    assert set(shipped[(3, 0)]) == {4, 8, 9, 16, 25, 27, 32, 36, 49, 64, 81, 100}
+    assert not set(shipped[(3, 0)].values()) - {0} and not {121, 144, 169} & set(shipped[(3, 0)])
     assert set(shipped[(8, 0)]) == {4, 8} and set(shipped[(9, 0)]) == set(shipped[(10, 0)]) == {4}
     assert 49 not in shipped[(4, 0)] and not {27, 32, 49} & set(shipped[(3, 2)])
+
+
+
+def test_powerful_lifts_only():
+    # a powerful level is created only with new G dimension 0 given for the level itself
+    pg = {(3, 0): {25: 0, 121: 1}}
+    import smf_lmfdb.db_tables.add_paramodular_weights as apw
+    parse = apw.parse_omf5
+    apw.parse_omf5 = lambda k, j, N: []          # the '[]' placeholder files
+    try:
+        powerful_lifts_only(3, 0, 25, pg)
+        for N, msg in ((121, 'new G dimension 1'), (169, 'not in --powerful-g-dims')):
+            try:
+                powerful_lifts_only(3, 0, N, pg)
+            except SkipLevel as e:
+                assert msg in str(e), e
+            else:
+                raise AssertionError(N)
+        apw.parse_omf5 = lambda k, j, N: [{'aut_rep_type': 'G'}]
+        try:
+            powerful_lifts_only(3, 0, 25, pg)
+        except SkipLevel as e:
+            assert 'omf5_data has G forms' in str(e)
+        else:
+            raise AssertionError('G forms in omf5_data')
+    finally:
+        apw.parse_omf5 = parse
 
 
 if __name__ == '__main__':
