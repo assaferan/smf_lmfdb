@@ -1,11 +1,11 @@
 """
-Checks of the numbering by type (common_populate.number_by_type) and of relabel_by_type.new_url on
-made-up rows; no database query.  From the lmfdb root (lmfdb must import; any config):
+Checks of the numbering by type (common_populate.number_by_type) and of relabel_by_type.new_url,
+revert_urls and cc_check on made-up rows; no database query.  From the lmfdb root (lmfdb must import; any config):
 
     sage -python -m smf_lmfdb.db_tables.test_relabel_by_type
 """
 from smf_lmfdb.db_tables.common_populate import TYPES, make_orbit_code, number_by_type
-from smf_lmfdb.db_tables.relabel_by_type import new_url, url_of
+from smf_lmfdb.db_tables.relabel_by_type import cc_check, new_url, revert_urls, url_of
 
 
 def form(label, T, dim, traces, degree=2, level=61, weight=(3, 0)):
@@ -66,6 +66,46 @@ def test_urls():
     assert new_url('{ModularForm/GSp/Q/2/K/61/3.0/a/a,ModularForm/GL2/Q/holomorphic/61/2/a/a}', um) == \
         '{ModularForm/GSp/Q/2/K/61/3.0/G/a/b,ModularForm/GL2/Q/holomorphic/61/2/a/a}'
     assert new_url('ModularForm/GSp/Q/Sp4Z/specimen/10/a/1', um) is None
+
+
+# the revert map of two forms: new label -> old label
+REV = {'2.K.61.3.0.G.a.b': '2.K.61.3.0.a.a', '2.K.61.3.0.P.a.a': '2.K.61.3.0.a.b'}
+INV = {url_of(l): url_of(o) for l, o in REV.items()}
+
+
+def test_revert_urls_rescans():
+    gsp = 'ModularForm/GSp/Q/2/K/61/3.0/'
+    backup = [[1, gsp + 'a/a', gsp + 'G/a/b']]
+    # row 1 from the backup, row 2 written after --apply (not in the backup), row 3 a text[]
+    rows = [(1, gsp + 'G/a/b'), (2, gsp + 'P/a/a'), (3, '{%sP/a/a,ModularForm/GL2/Q/holomorphic/61/2/a/a}' % gsp)]
+    out, bad = revert_urls(rows, INV, backup)
+    assert not bad, bad
+    assert out == [(1, gsp + 'G/a/b', gsp + 'a/a'), (2, gsp + 'P/a/a', gsp + 'a/b'),
+                   (3, rows[2][1], '{%sa/b,ModularForm/GL2/Q/holomorphic/61/2/a/a}' % gsp)]
+
+
+def test_revert_urls_refuses():
+    gsp = 'ModularForm/GSp/Q/2/K/61/3.0/'
+    # an old-format URL, a new URL of no form of the map, a URL twice, a new URL as a prefix only
+    for v in [gsp + 'a/a', gsp + 'G/a/c', '{%sG/a/b,%sG/a/b}' % (gsp, gsp), gsp + 'G/a/bb']:
+        out, bad = revert_urls([(7, v)], INV)
+        assert not out and len(bad) == 1, (v, out, bad)
+    # the row still holds its value of the --apply, but the backup restores another old value
+    out, bad = revert_urls([(1, gsp + 'G/a/b')], INV, [[1, gsp + 'a/z', gsp + 'G/a/b']])
+    assert not out and len(bad) == 1
+    # a row changed since the --apply is reverted by the map, not from the backup
+    out, bad = revert_urls([(1, gsp + 'P/a/a')], INV, [[1, gsp + 'a/a', gsp + 'G/a/b']])
+    assert out == [(1, gsp + 'P/a/a', gsp + 'a/b')] and not bad
+
+
+def test_cc_check():
+    by_code = {101: '2.K.61.3.0.G.a.b', 102: '2.K.61.3.0.P.a.a'}
+    rows = [('2.K.61.3.0.G.a.b.1.1', 101), ('2.K.61.3.0.P.a.a.1.2', 102),   # good
+            ('2.K.61.3.0.a.a.1.1', 101),      # the old label: a table written before the relabel
+            ('2.K.61.3.0.G.a.b.1', 101),      # no .n.i
+            ('2.K.61.3.0.G.a.b.1.1', 999)]    # a code of no form
+    orphan, mismatch = cc_check(rows, by_code)
+    assert orphan == rows[4:] and mismatch == rows[2:4]
 
 
 if __name__ == '__main__':

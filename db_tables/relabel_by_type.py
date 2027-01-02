@@ -45,8 +45,12 @@ read-back (verify) inside the same transaction; then refresh_stats; then the tab
 the relabel is undone by applying it backwards: --revert.
 
 --revert: from PREFIX_map.json and PREFIX_backup.json of the --apply, the inverse map (new code ->
-old code, old label, old hecke_orbit) and the old URLs, with the same statements and read-back in
-one transaction.  It leaves smf_old_labels (the old site does not read it; drop it by hand if the
+old code, old label, old hecke_orbit), with the same statements and read-back in one transaction.
+Every table is reverted by the map against its current contents: the URL columns are scanned again
+(new URL -> old URL, as the dry run does forwards) and smf_hecke_cc is relabelled whenever it exists,
+so rows written after --apply go back too.  A row that cannot be mapped back (a URL of no form of
+the map, a cc row of no form or whose label disagrees with its code) stops the revert before any
+write.  It leaves smf_old_labels (the old site does not read it; drop it by hand if the
 relabel is not redone).
 
 --test: the same statements and the same read-back on session-local temporary copies (full
@@ -128,6 +132,44 @@ def new_url(v, url_map):
     return out if changed else None
 
 
+def scan_urls():
+    """{(table, column): [(id, value as text)]} of the rows of URL_COLS whose value matches URL_RE"""
+    out = {}
+    for t, c in URL_COLS:
+        rows = db._execute(SQL('SELECT id, {}::text FROM {} WHERE {}::text ~ %s').format(Identifier(c), Identifier(t), Identifier(c)), [URL_RE])
+        out[(t, c)] = [(int(i), v) for i, v in rows]
+    return out
+
+
+def cc_check(rows, by_code):
+    """The rows (label, hecke_orbit_code, ...) of smf_hecke_cc whose code is no code of by_code
+    ({code: orbit label}), and those whose label is not that orbit's label followed by .n.i"""
+    orphan = [r for r in rows if int(r[1]) not in by_code]
+    mismatch = [r for r in rows if int(r[1]) in by_code and not re.fullmatch(re.escape(by_code[int(r[1])]) + CC_SUFFIX, r[0])]
+    return orphan, mismatch
+
+
+def revert_urls(rows, inv, backup_rows=()):
+    """The URL changes of --revert for one column: rows [(id, value)] as scan_urls gives them now,
+    inv {new URL: old URL}, backup_rows [[id, old value, new value]] of the --apply.  Returns
+    ([(id, value, value to restore)], problems): a row with no URL of inv, a row with a URL of inv
+    left after the replacement, and a row that still holds its value of the --apply but whose
+    restored value differs from the one in the backup are problems."""
+    was = {int(i): (v, w) for i, v, w in backup_rows}
+    out, bad = [], []
+    for i, v in rows:
+        w = new_url(v, inv)
+        if w is None:
+            bad.append((i, v, 'no newform URL of the map'))
+        elif new_url(w, inv) is not None:
+            bad.append((i, v, 'a newform URL of the map is left', w))
+        elif i in was and was[i][1] == v and was[i][0] != w:
+            bad.append((i, v, 'the backup has another old value', was[i][0], w))
+        else:
+            out.append((i, v, w))
+    return out, bad
+
+
 def plan():
     forms = list(db.smf_newforms.search({}, NF_COLS))
     bad_types = Counter(f['aut_rep_type'] for f in forms if f['aut_rep_type'] not in TYPES)
@@ -167,11 +209,9 @@ def plan():
     S['hecke_nf_label_matches_newform'] = sum(1 for r in hnf if r['label'] in m and m[r['label']][2] == int(r['hecke_orbit_code']))
     S['cc'] = None
     if CC in db.tablenames:
-        by_code = {v[2]: l for l, v in m.items()}
         cc = list(db._execute(SQL('SELECT label, hecke_orbit_code FROM {}').format(Identifier(CC))))
-        S['cc'] = {'rows': len(cc),
-                   'orphan_rows': sum(1 for _, c in cc if int(c) not in by_code),
-                   'label_mismatches': sum(1 for l, c in cc if int(c) in by_code and not re.fullmatch(re.escape(by_code[int(c)]) + CC_SUFFIX, l))}
+        orphan, mismatch = cc_check(cc, {v[2]: l for l, v in m.items()})
+        S['cc'] = {'rows': len(cc), 'orphan_rows': len(orphan), 'label_mismatches': len(mismatch)}
     S['label_cols'] = {}
     for t, c, o in present_label_cols():
         vals = label_col_values(t, c, o)
@@ -185,10 +225,7 @@ def plan():
             'unknown_rows': sum(n for l, n in labs.items() if l not in m),
             'orbit_mismatches': (sum(n for (l, x), n in vals.items() if l in m and x != old_orbit[l]) if o else None)}
     url_map = {url_of(l): url_of(v[0]) for l, v in m.items()}
-    urls = {}
-    for t, c in URL_COLS:
-        rows = db._execute(SQL('SELECT id, {}::text FROM {} WHERE {}::text ~ %s').format(Identifier(c), Identifier(t), Identifier(c)), [URL_RE])
-        urls[(t, c)] = [(int(i), v, new_url(v, url_map)) for i, v in rows]
+    urls = {k: [(i, v, new_url(v, url_map)) for i, v in rows] for k, rows in scan_urls().items()}
     S['urls'] = {'%s.%s' % k: [[i, v, w] for i, v, w in rows] for k, rows in urls.items()}
     S['urls_unmatched'] = sum(1 for rows in urls.values() for _, _, w in rows if w is None)
     ok = (S['new_labels_distinct'] and S['new_codes_distinct'] and S['codes_fit_bigint']
@@ -443,21 +480,30 @@ def revert(prefix):
     assert set(old_orbit) == set(fwd), 'the backup and the map have different forms'
     # m[current label] = (label to restore, its hecke_orbit, current code, code to restore)
     m = {v[0]: (l, old_orbit[l], int(v[3]), int(v[2])) for l, v in fwd.items()}
+    # the URLs and smf_hecke_cc by the map, against the current contents (like every other table),
+    # not only the rows of the backup: rows written after --apply are reverted too
+    inv = {url_of(l): url_of(v[0]) for l, v in m.items()}
+    problems = []
     urls = {}
-    for k, rows in backup['urls'].items():
-        t, c = k.split('.')
-        urls[(t, c)] = [(int(i), w, v) for i, v, w in rows if w is not None]
+    for (t, c), rows in scan_urls().items():
+        urls[(t, c)], bad = revert_urls(rows, inv, backup['urls'].get('%s.%s' % (t, c), []))
+        problems += [(t, c) + b for b in bad]
     label_cols = present_label_cols()
     names = {t: t for t in ['smf_newforms', 'smf_hecke_nf'] + BIG + [t for t, _ in URL_COLS] + [t for t, _, _ in label_cols]}
     expect = {'smf_newforms': len(m), 'smf_hecke_nf': len(backup['smf_hecke_nf'])}
     code_map = {v[2] for v in m.values()}
     for t in BIG:
         expect[t] = sum(n for c, n in distinct_codes(t).items() if c in code_map)
-    if CC in db.tablenames and CC in backup:
+    if CC in db.tablenames:
+        cc = list(db._execute(SQL('SELECT label, hecke_orbit_code FROM {}').format(Identifier(CC))))
+        orphan, mismatch = cc_check(cc, {v[2]: l for l, v in m.items()})
+        problems += [(CC, 'code of no newform') + tuple(r) for r in orphan] + [(CC, 'label') + tuple(r) for r in mismatch]
         names[CC] = CC
-        expect[CC] = len(backup[CC])
+        expect[CC] = len(cc)
     for t, c, o in label_cols:
         expect['%s.%s' % (t, c)] = sum(label_col_values(t, c, o).values())
+    if problems:
+        raise ValueError('revert: %d rows cannot be mapped back, nothing written; e.g. %s' % (len(problems), problems[:5]))
     print('revert: %d forms; expected rows %s' % (len(m), expect), flush=True)
     with DelayCommit(db):
         make_map_table(m, 'relabel_revert_map')
